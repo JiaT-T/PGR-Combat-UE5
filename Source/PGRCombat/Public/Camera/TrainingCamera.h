@@ -4,16 +4,25 @@
 #include "Camera/CameraComponent.h"
 #include "TrainingCamera.generated.h"
 
+class UTexture2D;
+class UMaterialInterface;
+
 UCLASS(Config = Game)
 class PGRCOMBAT_API UTrainingCameraComponent : public UCameraComponent
 {
     GENERATED_BODY()
 
 public:
+    UTrainingCameraComponent(const FObjectInitializer& ObjectInitializer);
     // 在原有弹簧臂构图上，为挂接角色的腾空姿势和武器留出画面空间。
     virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
 private:
+    UPROPERTY()
+    TObjectPtr<UTexture2D> BattleColorLUT;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> OvernightCamera3Filter;
+    bool bOvernightSuppressLUT = false;
     UPROPERTY(EditInstanceOnly, Category = "Framing")
     FName FocusBone;
 
@@ -37,8 +46,8 @@ private:
     UPROPERTY(Config, EditDefaultsOnly, Category = "Framing")
     TSet<FName> SmoothedFramingActions;
 
-    // 仅在 Attack99 腾空段使用招式镜头，收势回到普通跟随。
-    void ApplyAttack99CameraPreview(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime);
+    // 仅在指定招式使用其镜头轨，收势回到普通跟随。
+    void ApplyAbilityCamera(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime);
     int64 CameraPreviewInstance = 0;
     FVector CameraPreviewStart = FVector::ZeroVector;
     FQuat CameraPreviewHeading = FQuat::Identity;

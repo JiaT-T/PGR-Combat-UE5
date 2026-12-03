@@ -1,0 +1,27 @@
+#include "/Engine/Public/Platform.ush"
+StructuredBuffer<float4> SrcVerts;
+float4x4 WorldToClip;
+struct Vary { float4 Pos:SV_POSITION;float2 U:TEXCOORD0;float4 C:COLOR0; };
+Vary LiveVS(uint id:SV_VertexID) {
+ Vary o;o.Pos=mul(SrcVerts[id*3],WorldToClip);o.Pos.y=-o.Pos.y;o.U=SrcVerts[id*3+1].xy;o.C=SrcVerts[id*3+2];return o;
+}
+Texture2D RawMap;Texture2D CutMap;Texture2D OpaqueDepth;
+SamplerState ClampSampler;SamplerState WrapSampler;
+int2 ViewSize;int2 ViewMin;
+float4 LivePS(Vary p):SV_Target0 {
+ int2 coord=int2(p.Pos.xy);int2 depthxy=ViewMin+int2(coord.x,ViewSize.y-1-coord.y);
+ float rz=OpaqueDepth.Load(int3(depthxy,0)).r;
+ if(p.Pos.z<=rz)discard;
+ float2 u=p.U*float2(.45,1)+float2(.1,-1);
+ float2 t=float2(-u.y,1-u.x);
+ float4 c=RawMap.SampleLevel(ClampSampler,t,0);
+ float cut=CutMap.SampleLevel(WrapSampler,float2(-p.U.x,1+p.U.y),0).r;
+ float ed=p.C.a*2.;
+ float op=saturate(1.871*c.a*(1.-smoothstep(ed-1.,ed,cut)));
+ return float4(clamp(c.rgb*p.C.rgb*50.,0.,500.),op);
+}
+Texture2D Resolved;
+int2 TargetSize;int2 SourceSize;
+float4 CopyPS(float4 Pos:SV_POSITION):SV_TARGET0 {
+ int2 pc=int2(Pos.xy*SourceSize/TargetSize);return Resolved.Load(int3(pc.x,SourceSize.y-1-pc.y,0));
+}
