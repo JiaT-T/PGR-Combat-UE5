@@ -1,4 +1,5 @@
 #include "Rendering/NanamiFaceLightingComponent.h"
+#include "Misc/PackageName.h"
 #include "Animation/AnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -66,12 +67,21 @@ void SelectSections(USkeletalMeshComponent& Target, int32 SlotA, int32 SlotB)
 
 UNanamiFaceLightingComponent::UNanamiFaceLightingComponent()
 {
-    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Fringe(TEXT("/Game/LocalOnly/NanamiFace/M_NanamiFringeDepth.M_NanamiFringeDepth"));
-    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Face(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiFaceFringeReceiver.MI_NanamiFaceFringeReceiver"));
-    static ConstructorHelpers::FObjectFinderOptional<UMaterialInterface> Eye(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiEyeFringeReceiver.MI_NanamiEyeFringeReceiver"));
-    FringeDepthMaterial = Fringe.Get();
-    FaceReceiverMaterial = Face.Get();
-    EyeReceiverMaterial = Eye.Get();
+    if (FPackageName::DoesPackageExist(TEXT("/Game/LocalOnly/NanamiFace/M_NanamiFringeDepth")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Fringe(TEXT("/Game/LocalOnly/NanamiFace/M_NanamiFringeDepth.M_NanamiFringeDepth"));
+        FringeDepthMaterial = Fringe.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiFaceFringeReceiver")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Face(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiFaceFringeReceiver.MI_NanamiFaceFringeReceiver"));
+        FaceReceiverMaterial = Face.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiEyeFringeReceiver")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Eye(TEXT("/Game/LocalOnly/NanamiFace/MI_NanamiEyeFringeReceiver.MI_NanamiEyeFringeReceiver"));
+        EyeReceiverMaterial = Eye.Object;
+    }
     for (int32 I = 0; I < 11; ++I)
         EyeCloseCurves[I] = FName(*FString::Printf(TEXT("eye%02d"), I+1));
 }

@@ -1,4 +1,5 @@
 #include "UI/NanamiAbilityWidget.h"
+#include "Misc/PackageName.h"
 #include "UI/NanamiHudPreview.h"
 
 #include "Blueprint/WidgetLayoutLibrary.h"
@@ -26,10 +27,16 @@
 UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
 {
-    static const ConstructorHelpers::FObjectFinder<UTexture2D> AxeIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
-    static const ConstructorHelpers::FObjectFinder<UTexture2D> SwordIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52.T_Ultimate52"));
-    UltimateAxeTexture = AxeIcon.Object;
-    UltimateSwordTexture = SwordIcon.Object;
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UTexture2D> AxeIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
+        UltimateAxeTexture = AxeIcon.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UTexture2D> SwordIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52.T_Ultimate52"));
+        UltimateSwordTexture = SwordIcon.Object;
+    }
 }
 
 namespace
