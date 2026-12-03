@@ -1,4 +1,5 @@
 #include "Camera/TrainingCamera.h"
+#include "Misc/PackageName.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
@@ -24,8 +25,11 @@
 UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
 {
-    static const ConstructorHelpers::FObjectFinder<UTexture2D> DefaultBattleLUT(TEXT("/Game/Maps/Training/Nanami/PostProcess/T_PGRDefaultBattleLUT.T_PGRDefaultBattleLUT"));
-    BattleColorLUT = DefaultBattleLUT.Object;
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Maps/Training/Nanami/PostProcess/T_PGRDefaultBattleLUT")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UTexture2D> DefaultBattleLUT(TEXT("/Game/Maps/Training/Nanami/PostProcess/T_PGRDefaultBattleLUT.T_PGRDefaultBattleLUT"));
+        BattleColorLUT = DefaultBattleLUT.Object;
+    }
     FString Camera3Mode;
     if (FParse::Value(FCommandLine::Get(), TEXT("OvernightCamera3="), Camera3Mode))
     {
