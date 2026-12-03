@@ -1,0 +1,48 @@
+{
+ "npc": 92210,
+ "name": "园丁（基础型）",
+ "birthBuff": 900051,
+ "behavior": 900051,
+ "phase": "OnAfterDamage",
+ "nodes": [
+  931,
+  92138,
+  933,
+  1045,
+  92139,
+  92140
+ ],
+ "context": [
+  "1#1",
+  "1#2",
+  "1#3",
+  "1#3",
+  "1#3",
+  "1#3",
+  "1#3",
+  "4#-2"
+ ],
+ "ownerSlot": "1#2001",
+ "compare": "1#2001|1#2|1",
+ "apply": "1#2001|1#2001|0|900052",
+ "grant": 900052,
+ "kind": "9000520",
+ "duration": 0.05,
+ "limit": 99,
+ "resetDuration": 0,
+ "directMagic": 0,
+ "triggerMagic": 0,
+ "endMagic": "",
+ "effect": "",
+ "sample": {
+  "player": 1308,
+  "skill": 130801,
+  "missile": 13080102,
+  "magic": 130864,
+  "frame": 3,
+  "seconds": 0.15,
+  "motionHz": 20,
+  "damageLevels": 35,
+  "mineContactGeom": "none"
+ }
+}
