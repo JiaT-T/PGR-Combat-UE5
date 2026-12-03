@@ -1,10 +1,92 @@
 #include "Camera/TrainingPlayerController.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/Study/NanamiOriginalSPStudy.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "GameFramework/Pawn.h"
+#endif
 
 #include "Camera/PlayerCameraManager.h"
+#include "Combat/CombatComponent.h"
 #include "Components/InputComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "InputCoreTypes.h"
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+#include "UI/NanamiTrainingGM.h"
+#include "UI/SNanamiGMPanel.h"
+#include "Combat/NanamiFormComponent.h"
+#include "Engine/GameViewportClient.h"
+#include "Framework/Application/SlateApplication.h"
+#include "InputKeyEventArgs.h"
+#endif
+
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+bool ATrainingPlayerController::InputKey(const FInputKeyEventArgs& Params)
+{
+    if (Params.Key == EKeys::Equals && NanamiTrainingGM::IsAllowed(GetPawn()))
+    {
+        if (Params.Event == IE_Pressed)
+        {
+            if (GMPanel) CloseGMPanel();
+            else OpenGMPanel();
+        }
+        return true;
+    }
+    return Super::InputKey(Params);
+}
+
+void ATrainingPlayerController::OpenGMPanel()
+{
+    auto* Viewport = GetWorld()->GetGameViewport();
+    if (!Viewport || !FSlateApplication::IsInitialized()) return;
+    HideHUDPointer();
+    PreviousCaptureMode = Viewport->GetMouseCaptureMode();
+    PreviousLockMode = Viewport->GetMouseLockMode();
+    // Slate will receive key-up. Cancel unresolved gestures while preserving
+    // the playing action and any already accepted follow-up.
+    if (auto* Combat = GetPawn()->FindComponentByClass<UCombatComponent>())
+        Combat->CancelTrainingBasicGesture();
+    GetPawn()->FindComponentByClass<UNanamiFormComponent>()->CancelTrainingYellowGesture();
+    FlushPressedKeys();
+    GMPanel = SNew(SNanamiGMPanel).Controller(this).OnClose(FSimpleDelegate::CreateUObject(this, &ThisClass::CloseGMPanel));
+    Viewport->AddViewportWidgetContent(GMPanel.ToSharedRef(), 100);
+    FInputModeUIOnly Mode;
+    Mode.SetWidgetToFocus(GMPanel).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+    SetInputMode(Mode);
+    SetShowMouseCursor(true);
+    UE_LOG(LogTemp, Display, TEXT("NanamiGM Open cursor=%d ignoreGameInput=%d"), bShowMouseCursor, Viewport->IgnoreInput());
+}
+
+void ATrainingPlayerController::CloseGMPanel()
+{
+    if (!GMPanel) return;
+    if (auto* Viewport = GetWorld()->GetGameViewport())
+    {
+        Viewport->RemoveViewportWidgetContent(GMPanel.ToSharedRef());
+        SetInputMode(FInputModeGameOnly());
+        SetShowMouseCursor(false);
+        Viewport->SetMouseCaptureMode(PreviousCaptureMode);
+        Viewport->SetMouseLockMode(PreviousLockMode);
+        if (FSlateApplication::IsInitialized() && FSlateApplication::Get().GetModifierKeys().IsLeftAltDown())
+            ShowHUDPointer();
+        UE_LOG(LogTemp, Display, TEXT("NanamiGM Close cursor=%d ignoreGameInput=%d"), bShowMouseCursor, Viewport->IgnoreInput());
+    }
+    GMPanel.Reset();
+}
+
+void ATrainingPlayerController::OnUnPossess()
+{
+    CloseGMPanel();
+    Super::OnUnPossess();
+}
+
+void ATrainingPlayerController::EndPlay(const EEndPlayReason::Type Reason)
+{
+    CloseGMPanel();
+    Super::EndPlay(Reason);
+}
+#endif
 
 // 视角输入由训练关卡的控制器处理，角色仍由自己的 Enhanced Input 映射接收普攻。
 void ATrainingPlayerController::SetupInputComponent()
@@ -14,12 +96,62 @@ void ATrainingPlayerController::SetupInputComponent()
     InputComponent->BindAxisKey(EKeys::MouseY, this, &ThisClass::OrbitPitch);
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ThisClass::Zoom);
     InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ThisClass::Zoom);
+    InputComponent->BindKey(EKeys::LeftAlt, IE_Pressed, this, &ThisClass::ShowHUDPointer);
+    InputComponent->BindKey(EKeys::LeftAlt, IE_Released, this, &ThisClass::HideHUDPointer);
+}
+
+// 仅在本地开发训练场写入当前玩家的 SP，正式发行构建不执行 GM。
+void ATrainingPlayerController::NanamiSP(int32 Points)
+{
+#if !UE_BUILD_SHIPPING
+    if (IsLocalPlayerController() && GetNetMode() == NM_Standalone && GetPawn())
+    {
+        if (UCombatComponent* Combat = GetPawn()->FindComponentByClass<UCombatComponent>())
+        {
+            Combat->SetUltimateSP(Points);
+        }
+    }
+#endif
+}
+
+// 只在按住左 Alt 时把指针交给 HUD，临时暂停鼠标转向。
+void ATrainingPlayerController::ShowHUDPointer()
+{
+    if (!bHUDPointerActive)
+    {
+        bHUDPointerActive = true;
+        SetIgnoreLookInput(true);
+        SetShowMouseCursor(true);
+        FInputModeGameAndUI Mode;
+        Mode.SetHideCursorDuringCapture(false);
+        SetInputMode(Mode);
+    }
+}
+
+// 释放本次指针模式占用的视角锁，方向键和原有热键仍由游戏接收。
+void ATrainingPlayerController::HideHUDPointer()
+{
+    if (bHUDPointerActive)
+    {
+        bHUDPointerActive = false;
+        SetIgnoreLookInput(false);
+        SetShowMouseCursor(false);
+        SetInputMode(FInputModeGameOnly());
+    }
 }
 
 // 等关卡完成出生朝向设置后再初始化视角，重新接管时也走同一路径。
 void ATrainingPlayerController::OnPossess(APawn* InPawn)
 {
     Super::OnPossess(InPawn);
+#if WITH_DEV_AUTOMATION_TESTS
+    if (InPawn && InPawn->GetClass()->GetFName() == TEXT("BP_NanamiEquipped_C") && FParse::Param(FCommandLine::Get(),TEXT("PGRStudyPassiveRewards")))
+    {
+        auto* Study=InPawn->FindComponentByClass<UNanamiOriginalSPStudy>();
+        if(!Study){Study=NewObject<UNanamiOriginalSPStudy>(InPawn);InPawn->AddInstanceComponent(Study);Study->RegisterComponent();}
+        Study->StartStudy(FParse::Param(FCommandLine::Get(),TEXT("PGRStudyRank10552402")));
+    }
+#endif
     bInitializeOrbit = true;
 }
 

@@ -61,7 +61,10 @@ export function onOrbStarted(orbs: NanamiOrbComponent, actionId: string, instanc
     const state = orbs.GetOrbState();
     const triple = state[orb.triplePingKey];
     if (action === orb.opening.toLowerCase()) {
-        orbs.ApplyOrbResult(instanceId, orb.color, 0, 0, 0, true, triple);
+        // 原包按本色库存决定是否施加二段 Buff；零球起手不刷新已有计时。
+        if (state[orb.stockKey] > 0) {
+            orbs.ApplyOrbResult(instanceId, orb.color, 0, 0, 0, true, triple);
+        }
         return;
     }
 

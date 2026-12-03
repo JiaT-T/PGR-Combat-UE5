@@ -45,6 +45,15 @@ public:
     UFUNCTION(BlueprintPure, Category = "Form")
     float GetStarlight() const { return Starlight; }
 
+    UFUNCTION(BlueprintPure, Category = "Form")
+    int32 GetOverload() const { return Overload; }
+
+    UFUNCTION(BlueprintPure, Category = "Form")
+    bool IsOverloadCharged() const { return bOverloadCharged; }
+
+    bool CanStartAxeHeavy() const;
+    FSimpleMulticastDelegate OnResourcesChanged;
+
     // 查询点黄切盾斧的星芒条件，训练场可单独放宽这次短按。
     UFUNCTION(BlueprintPure, Category = "Form")
     bool HasStarlightForSwordToAxe() const;
@@ -62,10 +71,16 @@ public:
 
     // 记录一次新的物理按下，并开始计长按阈值。
     void PressYellow();
+#if !UE_BUILD_SHIPPING
+    bool IsStudyAxeCommonHitSuppressed(int64 InstanceId);
+#endif
     // 识别短按松手，或结束本次已经启动的长按。
     void ReleaseYellow();
     // 丢弃未成立的手势，也可结束已启动的攻击。
     void CancelYellow();
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+    void CancelTrainingYellowGesture() { if (bYellowPressed) CancelYellow(); }
+#endif
 
     UPROPERTY(BlueprintAssignable, Category = "Form")
     FNanamiFormChanged OnWeaponFormChanged;
@@ -79,6 +94,9 @@ protected:
     void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FPGRYellowClockProbe;
+#endif
     // 达到阈值只提交一次长按，直到下一次真实按下才重置。
     void OnHoldThreshold();
     // 从当前焚冲实例直接跳到回剑盾段，重复退出不会重播。
@@ -106,11 +124,31 @@ private:
     float StarlightDrainPerSecond = 12.f;
 
     ENanamiWeaponForm WeaponForm = ENanamiWeaponForm::SwordShield;
+    void SetResources(float NewStarlight, int32 NewOverload, bool bNewOverloadCharged);
+    void SettleAxeAction(FName ActionId);
     float Starlight = 0.f;
+    int32 Overload = 0;
+    bool bOverloadCharged = false;
     bool bCanSpendRemainder = false;
+    double YellowPressedAt = 0.0;
     bool bYellowPressed = false;
     bool bHoldThresholdReached = false;
+    int64 LastStartedInstanceId = 0;
     int64 HoldInstanceId = 0;
+#if !UE_BUILD_SHIPPING
+    void StudyAdvanceHoldEconomy();
+    bool StudyBeginAxeReceipt(FName ActionId, int64 InstanceId);
+    void StudyTickAxeReceipt();
+    int64 StudyAxeInstance = 0;
+    int32 StudyAxeIndex = INDEX_NONE;
+    bool bStudyAxeQualified = false;
+    bool bStudyAxeMarkerClosed = false;
+    bool bStudySourceHold = false;
+    bool bStudyExit = false;
+    bool bStudySettling = false;
+    bool bStudySkipped = false;
+    int32 StudyDebits = 0;
+#endif
     // 只允许发动盾斧必杀的那个实例在收势时归还剑盾形态。
     int64 UltimateReturnInstanceId = 0;
     FTimerHandle HoldTimer;
