@@ -26,12 +26,20 @@
         {
             "Name": "ModelContextProtocol",
             "Enabled": true,
-            "TargetAllowList": [ "Editor" ]
+            "TargetAllowList": [
+                "Editor"
+            ]
         },
         {
             "Name": "EditorToolset",
             "Enabled": true,
-            "TargetAllowList": [ "Editor" ]
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "OvernightYellowLive",
+            "Enabled": true
         }
     ]
 }

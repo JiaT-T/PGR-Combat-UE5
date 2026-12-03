@@ -1,4 +1,5 @@
-﻿#include "NanamiLocalVfxComponent.h"
+#include "NanamiLocalVfxComponent.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Combat/CombatComponent.h"
 
@@ -30,6 +31,23 @@ namespace
     FString DataPath(const FString& Filename)
     {
         return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data"), Filename);
+    }
+
+    bool UsesOvernightOriginalGlow()
+    {
+        static const bool Enabled = FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02OriginalGlow"));
+        return Enabled;
+    }
+    bool UsesOvernightAttack02(const FString& Clip)
+    {
+        static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02Original"));
+        return (bEnabled || UsesOvernightOriginalGlow()) && Clip == TEXT("Attack02");
+    }
+
+    bool IsOvernightAttack02Layer(const FString& Layer)
+    {
+        return (Layer.StartsWith(TEXT("G1_")) || Layer.StartsWith(TEXT("G2_"))) &&
+            (Layer.EndsWith(TEXT("_An")) || Layer.EndsWith(TEXT("_An1")) || Layer.EndsWith(TEXT("_Star")) || (UsesOvernightOriginalGlow() && Layer.EndsWith(TEXT("_Glow"))));
     }
 
     // 标记蓝球白色线芯的可见脉冲帧，覆盖低帧率跳过单帧的情况。
@@ -184,6 +202,8 @@ bool UNanamiLocalVfxComponent::ReadCues()
 {
     TArray<FString> Lines;
     const TCHAR* CueFile = FParse::Param(FCommandLine::Get(), TEXT("AxeBaseVfx")) ? TEXT("cues-base.csv") : TEXT("cues.csv");
+    if (FParse::Param(FCommandLine::Get(),TEXT("S03OriginalAnchors"))) CueFile=FParse::Param(FCommandLine::Get(),TEXT("AxeBaseVfx"))?TEXT("s03-cues-base.csv"):TEXT("s03-cues.csv");
+    if (FParse::Param(FCommandLine::Get(),TEXT("S03OriginalSolids"))) CueFile=FParse::Param(FCommandLine::Get(),TEXT("AxeBaseVfx"))?TEXT("s03-full-cues-base.csv"):TEXT("s03-full-cues.csv");
     if (!FFileHelper::LoadFileToStringArray(Lines, *DataPath(CueFile)))
     {
         return false;
@@ -216,7 +236,10 @@ const UNanamiLocalVfxComponent::FClip* UNanamiLocalVfxComponent::GetClip(const F
         return Existing->Get();
     }
     TUniquePtr<FClip> Clip = MakeUnique<FClip>();
-    if (!FFileHelper::LoadFileToArray(Clip->Bytes, *DataPath(ClipName + TEXT(".pgrfx"))) || Clip->Bytes.Num() < 12)
+    const FString ClipFile = UsesOvernightAttack02(ClipName)
+        ? FPaths::Combine(FPaths::ProjectContentDir(), UsesOvernightOriginalGlow() ? TEXT("OvernightPicture/Attack02Linear/Attack02_SourceGlow.pgrfx") : TEXT("OvernightPicture/Attack02Linear/Attack02_Source.pgrfx"))
+        : DataPath(ClipName + TEXT(".pgrfx"));
+    if (!FFileHelper::LoadFileToArray(Clip->Bytes, *ClipFile) || Clip->Bytes.Num() < 12)
     {
         return nullptr;
     }
@@ -272,7 +295,8 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
     }
     FTransform Origin;
     FName AttachBone = NAME_None;
-    if (Cue.Anchor == TEXT("Weapon")) AttachBone = WeaponAnchor;
+    if (Cue.Anchor == TEXT("WeaponCase1") || Cue.Anchor == TEXT("WeaponCase2")) AttachBone=FName(*Cue.Anchor);
+    else if (Cue.Anchor == TEXT("Weapon")) AttachBone = WeaponAnchor;
     else if (Cue.Anchor == TEXT("Prop1")) AttachBone = TEXT("Bip001Prop1");
     else if (Cue.Anchor == TEXT("Sword03Blade")) AttachBone = TEXT("Blade_WeaponBone1");
     else if (Cue.Anchor == TEXT("Sword03Shield")) AttachBone = TEXT("Aegis_WeaponCenter");
@@ -358,6 +382,7 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
 // 启动一份独立播放实例；新连段不会移动已脱手的残留特效。
 void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double Overshoot)
 {
+    if ((Cue.Anchor == TEXT("WeaponCase1") || Cue.Anchor == TEXT("WeaponCase2")) && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(FName(*Cue.Anchor)))) { UE_LOG(LogNanamiLocalVfx,Warning,TEXT("S03_NO_EXACT_ANCHOR %s %s"),*Cue.Clip,*Cue.Anchor); return; }
     if (Cue.Anchor == TEXT("Weapon") && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(WeaponAnchor)))
     {
         UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_SKIP %s: missing Bip001Prop2"), *Cue.Clip);
@@ -381,10 +406,13 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     {
         const FString& Layer = Clip->Layers[I];
         const FString Asset = FString::Printf(TEXT("MI_%s"), *Layer);
-        const FString Scope = Cue.Clip == TEXT("Attack03_SwordCharge")
+        const FString Scope = Cue.Clip==TEXT("Attack03_SourceShield")?TEXT("Attack22_Weapon"):Cue.Clip==TEXT("Attack03_SourceBlade")?TEXT("Attack03_Blade"):Cue.Clip==TEXT("Attack03_SourceAir")?TEXT("Attack03_Air"):Cue.Clip == TEXT("Attack03_SwordCharge")
             ? (Layer.StartsWith(TEXT("A102")) ? TEXT("Attack04_Charge") :
                 Layer.StartsWith(TEXT("A101")) ? TEXT("Attack03_Blade") : TEXT("Attack03_Air")) : Cue.Clip;
-        const FString Path = FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/%s/Native/%s.%s"), *Scope, *Asset, *Asset);
+        const bool bOriginalBlade = UsesOvernightAttack02(Cue.Clip) && IsOvernightAttack02Layer(Layer);
+        const FString Path = bOriginalBlade
+            ? FString::Printf(TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_%s.MI_FromOriginal_%s"), *Layer, *Layer)
+            : FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/%s/Native/%s.%s"), *Scope, *Asset, *Asset);
         UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
         if (!Material)
         {
@@ -399,6 +427,10 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const bool bAxeEdge = Cue.Clip.EndsWith(TEXT("_Ex")) &&
             (Layer.EndsWith(TEXT("_Saw")) || Layer.EndsWith(TEXT("_SawA")));
         Part->SetTranslucentSortPriority(bAxeEdge ? 70 + I : I);
+        if(Cue.Action==TEXT("Attack03") && FParse::Param(FCommandLine::Get(),TEXT("S03OriginalSolids"))) {
+            static const TMap<FString,int32> SourceQueues=[](){TMap<FString,int32> R;TArray<FString> Ls;FFileHelper::LoadFileToStringArray(Ls,*DataPath(TEXT("s03-source-sort.csv")));for(const auto& Ln:Ls){FString K,V;if(Ln.Split(TEXT("|"),&K,&V,ESearchCase::CaseSensitive,ESearchDir::FromEnd))R.Add(K,FCString::Atoi(*V));}return R;}();
+            if(auto Q=SourceQueues.Find(Cue.Clip+TEXT("|")+Layer))Part->SetTranslucentSortPriority(*Q-3000);
+        }
         if (Layer.EndsWith(TEXT("_Mask")) && !Layer.StartsWith(TEXT("L")) &&
             (Cue.Clip.EndsWith(TEXT("_ExImpact")) || Cue.Clip.StartsWith(TEXT("Attack43_")) || Cue.Clip.StartsWith(TEXT("Attack44_")) ||
              Cue.Clip.StartsWith(TEXT("Attack99_")) || Cue.Clip.StartsWith(TEXT("Attack48_"))))
@@ -525,7 +557,7 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
             continue;
         }
         TArray<FVector> Positions, Normals;
-        TArray<FVector2D> UV0, UV1;
+        TArray<FVector2D> UV0, UV1, UV2, UV3;
         TArray<FLinearColor> Colors;
         TArray<int32> Triangles;
         Positions.Reserve(Vertices);
@@ -576,9 +608,53 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         }
         if (auto* Material = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0)))
         {
-            SetMaterialFrame(*Material, Effect.Cue.Clip, Layer, Sample);
+            if(Effect.Cue.Clip==TEXT("Attack03_SourceHeld")) {
+                struct FCapture {TArray<FVector3f> N;TArray<FLinearColor> C;TArray<float> R;};static TMap<FString,FCapture> Loaded;
+                if(!Loaded.Contains(Layer)){FCapture C;TArray<uint8> Bytes;if(FFileHelper::LoadFileToArray(Bytes,*DataPath(TEXT("s03-held-")+Layer+TEXT(".bin"))) && Bytes.Num()>=8){FMemoryReader M(Bytes);uint32 N,F;M<<N<<F;
+                    if(N==(uint32)Vertices && F==120 && 8+int64(N)*12+int64(F)*20==Bytes.Num()){C.N.SetNum(N);C.C.SetNum(F);C.R.SetNum(F);for(auto& V:C.N){M<<V.X<<V.Y<<V.Z;}for(uint32 f=0;f<F;++f){auto& A=C.C[f];M<<A.R<<A.G<<A.B<<A.A<<C.R[f];}}}
+                    Loaded.Add(Layer,MoveTemp(C));}
+                auto& C=Loaded.FindChecked(Layer);const auto* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
+                if(!PC || !PC->PlayerCameraManager || C.N.Num()!=Vertices || !C.R.IsValidIndex(Sample)){Part->SetVisibility(false);continue;}
+                const FVector Cam=PC->PlayerCameraManager->GetCameraLocation();const auto Tf=Part->GetComponentTransform();
+                if(Layer==TEXT("E3BladeMd010011L")){UV2.Reserve(Vertices);UV3.Reserve(Vertices);for(int v=0;v<Vertices;++v){const auto V=(Cam-Tf.TransformPosition(Positions[v]))*.01;const auto N=Tf.TransformVectorNoScale(FVector(C.N[v])).GetSafeNormal();UV1[v]=FVector2D(V.Y,V.Z);UV2.Emplace(V.X,N.X);UV3.Emplace(N.Y,N.Z);}}
+                Material->SetVectorParameterValue(TEXT("OriginalTint"),C.C[Sample]);Material->SetScalarParameterValue(TEXT("OriginalRim"),C.R[Sample]);
+            }else SetMaterialFrame(*Material, Effect.Cue.Clip, Layer, Sample);
         }
-        Part->CreateMeshSection_LinearColor(0, Positions, Triangles, Normals, UV0, UV1, {}, {}, Colors, {}, false, false);
+        if (UsesOvernightAttack02(Effect.Cue.Clip) && IsOvernightAttack02Layer(Layer) && Layer.EndsWith(TEXT("_Star")))
+        {
+            const int64 NormalsAt = Reader.Tell();
+            Reader.Seek(Offset - sizeof(int32));
+            int32 FrameBytes = 0;
+            Reader << FrameBytes;
+            const int64 End = int64(Offset) + FrameBytes;
+            auto* Player = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
+            if (!Player || NormalsAt + int64(Vertices) * 12 != End || End > Reader.TotalSize())
+            {
+                Part->SetVisibility(false);
+                continue;
+            }
+            FVector View; FRotator Rot;
+            Player->GetPlayerViewPoint(View, Rot);
+            const FVector LocalEye = Part->GetComponentTransform().InverseTransformPosition(View);
+            Reader.Seek(NormalsAt);
+            UV2.Reserve(Vertices); UV3.Reserve(Vertices);
+            for (int32 J=0; J<Vertices; ++J)
+            {
+                float NX, NY, NZ; Reader << NX << NY << NZ;
+                const FVector N=FVector(NX,NY,NZ).GetSafeNormal();
+                const FVector V=(LocalEye-Positions[J])*0.01;
+                UV1[J]=FVector2D(V.Y,V.Z);
+                UV2.Emplace(V.X,N.X); UV3.Emplace(N.Y,N.Z);
+            }
+        }
+        if (UsesOvernightAttack02(Effect.Cue.Clip) && IsOvernightAttack02Layer(Layer))
+        {
+            if (auto* Material=Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0)))
+            {
+                Material->SetScalarParameterValue(TEXT("FxTime"), GetWorld()->GetTimeSeconds());
+            }
+        }
+        Part->CreateMeshSection_LinearColor(0, Positions, Triangles, Normals, UV0, UV1, UV2, UV3, Colors, {}, false, false);
         Part->SetVisibility(true);
         ++Visible;
     }
@@ -650,7 +726,7 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
             Active.RemoveAtSwap(I);
             continue;
         }
-        if ((Fx.Cue.Anchor == TEXT("Weapon") && Fx.Cue.Clip != TEXT("Attack31_Weapon")) || Fx.Cue.Anchor == TEXT("Root") || Fx.Cue.Anchor == TEXT("Sword03Shield") || Fx.Cue.Anchor == TEXT("Sword03Blade"))
+        if ((Fx.Cue.Anchor == TEXT("Weapon") && Fx.Cue.Clip != TEXT("Attack31_Weapon")) || Fx.Cue.Anchor == TEXT("Root") || Fx.Cue.Anchor == TEXT("Sword03Shield") || Fx.Cue.Anchor == TEXT("Sword03Blade") || Fx.Cue.Anchor == TEXT("WeaponCase1") || Fx.Cue.Anchor == TEXT("WeaponCase2"))
         {
             const FTransform T = GetOrigin(Fx.Cue);
             for (const auto& Part : Fx.Layers)
@@ -730,6 +806,3 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
         SetComponentTickEnabled(false);
     }
 }
-
-
-

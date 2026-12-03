@@ -14,16 +14,99 @@
 #include "CollisionShape.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/Texture2D.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/SpringArmComponent.h"
 
 // 抬升腾空角色的取景中心，再计算容纳头、脚及武器端点所需的最短后拉距离。
+UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& ObjectInitializer)
+    : Super(ObjectInitializer)
+{
+    static const ConstructorHelpers::FObjectFinder<UTexture2D> DefaultBattleLUT(TEXT("/Game/Maps/Training/Nanami/PostProcess/T_PGRDefaultBattleLUT.T_PGRDefaultBattleLUT"));
+    BattleColorLUT = DefaultBattleLUT.Object;
+    FString Camera3Mode;
+    if (FParse::Value(FCommandLine::Get(), TEXT("OvernightCamera3="), Camera3Mode))
+    {
+        static const FString Root = TEXT("/Game/OvernightPicture/TrainingCamera3/");
+        if (Camera3Mode == TEXT("stockLut"))
+        {
+            BattleColorLUT = LoadObject<UTexture2D>(nullptr, *(Root + TEXT("T_Camera3_Contrast2_16.T_Camera3_Contrast2_16")));
+            ensureAlways(BattleColorLUT);
+        }
+        else if (Camera3Mode == TEXT("off"))
+        {
+            bOvernightSuppressLUT = true;
+        }
+        else if (Camera3Mode == TEXT("encoded") || Camera3Mode == TEXT("direct") || Camera3Mode == TEXT("passthrough"))
+        {
+            bOvernightSuppressLUT = true;
+            const FString N = TEXT("M_OriginalLut_") + Camera3Mode;
+            OvernightCamera3Filter = LoadObject<UMaterialInterface>(nullptr, *(Root + N + TEXT(".") + N));
+            ensureAlways(OvernightCamera3Filter);
+        }
+        UE_LOG(LogTemp, Display, TEXT("NIGHT_CAMERA3_SELECTED mode=%s lut=%s custom=%s ignore=%i"), *Camera3Mode, *GetNameSafe(BattleColorLUT), *GetNameSafe(OvernightCamera3Filter), bOvernightSuppressLUT);
+    }
+}
+
 void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 {
     Super::GetCameraView(DeltaTime, OutResult);
 
+    if (GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
+        && !FParse::Param(FCommandLine::Get(), TEXT("PGRUseAutoTrainingExposure")))
+    {
+        static const float TrainingExposureBias = []()
+        {
+            float Bias = 1.6f;
+            FParse::Value(FCommandLine::Get(), TEXT("PGRTrainingExposureBias="), Bias);
+            return FMath::Clamp(Bias, -5.f, 5.f);
+        }();
+
+        auto& Settings = OutResult.PostProcessSettings;
+        OutResult.PostProcessBlendWeight = 1.f;
+        Settings.bOverride_AutoExposureMethod = true;
+        Settings.AutoExposureMethod = AEM_Manual;
+        Settings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+        Settings.AutoExposureApplyPhysicalCameraExposure = false;
+        Settings.bOverride_AutoExposureBias = true;
+        Settings.AutoExposureBias = TrainingExposureBias;
+        Settings.bOverride_AutoExposureBiasCurve = true;
+        Settings.AutoExposureBiasCurve = nullptr;
+    }
+
     const ACharacter* Character = Cast<ACharacter>(GetOwner()->GetAttachParentActor());
     const USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
+    const UCombatComponent* Combat = Character ? Character->FindComponentByClass<UCombatComponent>() : nullptr;
+    const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
+    if (GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
+        && !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableTrainingBattlePost"))
+        && Action != FName(TEXT("Attack51")) && Action != FName(TEXT("Attack52")))
+    {
+        auto& Settings = OutResult.PostProcessSettings;
+        OutResult.PostProcessBlendWeight = 1.f;
+        Settings.bOverride_BloomIntensity = true;
+        Settings.BloomIntensity = 0.40f;
+        Settings.bOverride_BloomThreshold = true;
+        Settings.BloomThreshold = 0.30f;
+        if (OvernightCamera3Filter)
+        {
+            Settings.AddBlendable(OvernightCamera3Filter, 1.f);
+        }
+        if (bOvernightSuppressLUT)
+        {
+            Settings.bOverride_ColorGradingIntensity = true;
+            Settings.ColorGradingIntensity = 0.f;
+        }
+        if (BattleColorLUT && !bOvernightSuppressLUT)
+        {
+            Settings.bOverride_ColorGradingLUT = true;
+            Settings.ColorGradingLUT = BattleColorLUT;
+            Settings.bOverride_ColorGradingIntensity = true;
+            Settings.ColorGradingIntensity = 0.5f;
+        }
+    }
     if (!Mesh || !Mesh->DoesSocketExist(FocusBone))
     {
         return;
@@ -48,7 +131,6 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
             Pullback = FMath::Max(Pullback, RequiredDepth - Point.X);
         }
     }
-    const auto* Combat = Character->FindComponentByClass<UCombatComponent>();
     const bool bSmoothFraming = Combat && (Combat->IsDodging() || SmoothedFramingActions.Contains(Combat->GetActiveActionId()));
     if (bSmoothFraming || bSettlingFraming)
     {
@@ -74,7 +156,7 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
             OutResult.Location = Hit.Location;
         }
     }
-    ApplyAttack99CameraPreview(*Character, OutResult, DeltaTime);
+    ApplyAbilityCamera(*Character, OutResult, DeltaTime);
 }
 
 // 保留 CameraActor 的视图目标和自动激活行为，使用训练场专用的取景组件。
@@ -85,7 +167,7 @@ ATrainingCamera::ATrainingCamera(const FObjectInitializer& ObjectInitializer)
 
 namespace
 {
-    struct FAttack99PreviewKey
+    struct FAbilityCameraKey
     {
         float Time;
         FVector LocalPosition;
@@ -94,22 +176,23 @@ namespace
     };
 
     // 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
-    TArray<FAttack99PreviewKey> LoadAttack99Preview()
+    TArray<FAbilityCameraKey> LoadAbilityCamera(const TCHAR* ActionName)
     {
-        if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableAttack99Camera")))
+        const bool bHeavy = FCString::Strcmp(ActionName, TEXT("Attack99")) == 0;
+        if (FParse::Param(FCommandLine::Get(), bHeavy ? TEXT("PGRDisableAttack99Camera") : TEXT("PGRDisableUltimateCamera")))
         {
             return {};
         }
         FString Path;
-        if (!FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
+        if (!bHeavy || !FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
         {
-            Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Camera/Nanami/Attack99.csv"));
+            Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Camera/Nanami"), FString(ActionName) + TEXT(".csv"));
         }
         TArray<FString> Lines;
-        TArray<FAttack99PreviewKey> Keys;
+        TArray<FAbilityCameraKey> Keys;
         if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.Num() < 3)
         {
-            UE_LOG(LogTemp, Warning, TEXT("PGR_CAMERA99 missing curve file; using ordinary follow camera"));
+            UE_LOG(LogTemp, Warning, TEXT("PGR_ABILITY_CAMERA %s missing curve file; using ordinary follow camera"), ActionName);
             return {};
         }
         for (int32 Index = 1; Index < Lines.Num(); ++Index)
@@ -141,32 +224,55 @@ namespace
             }
             Keys.Add({float(V[0]), FVector(V[3], V[1], V[2]) * 100.0, Rotation.GetNormalized(), float(VFov)});
         }
-        UE_LOG(LogTemp, Display, TEXT("PGR_CAMERA99 loaded %d verified samples"), Keys.Num());
+        UE_LOG(LogTemp, Display, TEXT("PGR_ABILITY_CAMERA %s loaded %d samples"), ActionName, Keys.Num());
         return Keys;
     }
 
     // 腾空时混合特殊镜头，落地和收势仍由普通跟随镜头取景。
-    float Attack99PreviewWeight(float Time)
+    float AbilityCameraWeight(FName Action, float Time)
     {
+        if (Action == FName(TEXT("Attack51")))
+        {
+            return 1.f - FMath::SmoothStep(6.40f, 6.67f, Time);
+        }
+        if (Action == FName(TEXT("Attack52")))
+        {
+            return 1.f - FMath::SmoothStep(4.95f, 5.07f, Time);
+        }
         const float Enter = FMath::SmoothStep(1.16f, 1.43f, Time);
         const float Leave = 1.f - FMath::SmoothStep(3.38f, 3.67f, Time);
         return Enter * Leave;
     }
 }
 
-// 按当前 Attack99 实例采样混合，只改变画面，不修改动作和技能状态。
-void UTrainingCameraComponent::ApplyAttack99CameraPreview(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime)
+// 按当前招式实例采样混合，只改变画面，不修改动作和技能状态。
+void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime)
 {
-    static const TArray<FAttack99PreviewKey> Keys = LoadAttack99Preview();
-    if (Keys.IsEmpty())
-    {
-        return;
-    }
     const UCombatComponent* Combat = Character.FindComponentByClass<UCombatComponent>();
+    const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
+    const TArray<FAbilityCameraKey>* Track = nullptr;
+    int32 CutFrame = INDEX_NONE;
+    if (Action == FName(TEXT("Attack51")))
+    {
+        static const auto SwordUltimate = LoadAbilityCamera(TEXT("Attack51"));
+        Track = &SwordUltimate;
+        CutFrame = 136;
+    }
+    else if (Action == FName(TEXT("Attack52")))
+    {
+        static const auto AxeUltimate = LoadAbilityCamera(TEXT("Attack52"));
+        Track = &AxeUltimate;
+        CutFrame = 148;
+    }
+    else if (Action == FName(TEXT("Attack99")))
+    {
+        static const auto AxeHeavy = LoadAbilityCamera(TEXT("Attack99"));
+        Track = &AxeHeavy;
+    }
     const USkeletalMeshComponent* Mesh = Character.GetMesh();
     const UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
     const FAnimMontageInstance* Montage = Anim ? Anim->GetActiveMontageInstance() : nullptr;
-    const bool bTarget = Combat && Combat->GetActiveActionId() == FName(TEXT("Attack99"))
+    const bool bTarget = Track && Track->Num() >= 2 && Combat
         && Combat->GetActiveInstanceId() != 0 && Montage;
     if (!bTarget && CameraPreviewInstance == 0)
     {
@@ -184,29 +290,37 @@ void UTrainingCameraComponent::ApplyAttack99CameraPreview(const ACharacter& Char
     }
     if (bTarget)
     {
-        const float Weight = Attack99PreviewWeight(Time);
+        const float Weight = AbilityCameraWeight(Action, Time);
+        const auto& Keys = *Track;
         if (Weight <= 0.f)
         {
             if (CameraPreviewLastWeight > 0.f)
             {
-                UE_LOG(LogTemp, Display, TEXT("PGR_CAMERA99 follows again at montage %.3f"), Time);
+                UE_LOG(LogTemp, Display, TEXT("PGR_ABILITY_CAMERA %s follows again at montage %.3f"), *Action.ToString(), Time);
             }
             CameraPreviewLastWeight = 0.f;
             return;
         }
         if (!bCameraPreviewLogged)
         {
-            UE_LOG(LogTemp, Display, TEXT("PGR_CAMERA99 starts instance %lld at montage %.3f"), CurrentInstance, Time);
+            UE_LOG(LogTemp, Display, TEXT("PGR_ABILITY_CAMERA %s starts instance %lld at montage %.3f"), *Action.ToString(), CurrentInstance, Time);
             bCameraPreviewLogged = true;
         }
         int32 Index = FMath::Clamp(FMath::FloorToInt(Time * 30.f), 0, Keys.Num() - 2);
         while (Index > 0 && Keys[Index].Time > Time) { --Index; }
         while (Index < Keys.Num() - 2 && Keys[Index + 1].Time < Time) { ++Index; }
-        const FAttack99PreviewKey& A = Keys[Index];
-        const FAttack99PreviewKey& B = Keys[Index + 1];
-        const float T = FMath::Clamp((Time - A.Time) / (B.Time - A.Time), 0.f, 1.f);
+        const FAbilityCameraKey& A = Keys[Index];
+        const FAbilityCameraKey& B = Keys[Index + 1];
+        const bool bBeforeCut = Index + 1 == CutFrame && Time < B.Time;
+        const float T = bBeforeCut ? 0.f : FMath::Clamp((Time - A.Time) / (B.Time - A.Time), 0.f, 1.f);
         CameraPreviewPosition = CameraPreviewStart + CameraPreviewHeading.RotateVector(FMath::Lerp(A.LocalPosition, B.LocalPosition, T));
         CameraPreviewRotation = CameraPreviewHeading * FQuat::Slerp(A.LocalRotation, B.LocalRotation, T);
+        if (Action == FName(TEXT("Attack52")))
+        {
+            // 保留原轨朝向与焦距；仅补偿 UE 盾斧动画在窄 FOV 特写段的局部构图偏移。
+            const float Closeup = FMath::SmoothStep(1.04f, 1.19f, Time) * (1.f - FMath::SmoothStep(1.95f, 2.17f, Time));
+            CameraPreviewPosition += CameraPreviewRotation.RotateVector(FVector(0.0, 28.0, -10.0)) * Closeup;
+        }
         int32 Width = 0, Height = 0;
         if (const APlayerController* Player = Cast<APlayerController>(Character.GetController()))
         {
