@@ -45,11 +45,11 @@ namespace
     }
 }
 
-// 播放选定的蒙太奇，成功后用新段的混入时长淡出先前的动作。
-bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded)
+// 从本角色和当前形态的动作表解析实际播放所需的配置。
+bool UCombatMotionComponent::ResolvePlayback(const ACharacter* Character, FName ActionId, ECombatCommand Command,
+    UAnimInstance*& AnimInstance, FCombatMontageTasks& Tasks) const
 {
-    const ACharacter* Character = Cast<ACharacter>(GetOwner());
-    UAnimInstance* AnimInstance = Character && Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
+    AnimInstance = Character && Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
     if (!AnimInstance || !ActionSet)
     {
         return false;
@@ -59,8 +59,25 @@ bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, 
     {
         return false;
     }
+    return Ability->ResolveTasks(Tasks);
+}
+
+// 验证播放资源；不会创建实例、播放动作或派发起手事件。
+bool UCombatMotionComponent::CanPlayAction(FName ActionId, ECombatCommand Command) const
+{
+    UAnimInstance* Anim = nullptr;
     FCombatMontageTasks Tasks;
-    if (!Ability->ResolveTasks(Tasks))
+    return ResolvePlayback(Cast<ACharacter>(GetOwner()), ActionId, Command, Anim, Tasks)
+        && Tasks.Montage->GetSkeleton() && Tasks.Montage->GetPlayLength() > 0.f;
+}
+
+// 播放选定的蒙太奇，成功后用新段的混入时长淡出先前的动作。
+bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded)
+{
+    const ACharacter* Character = Cast<ACharacter>(GetOwner());
+    UAnimInstance* AnimInstance = nullptr;
+    FCombatMontageTasks Tasks;
+    if (!ResolvePlayback(Character, ActionId, Command, AnimInstance, Tasks))
     {
         return false;
     }
@@ -227,6 +244,12 @@ FAnimMontageInstance* UCombatMotionComponent::GetPlayingInstance(bool bIncludeNa
 }
 
 // 获取当前实际播放的 Section，供武器和动作状态同步。
+float UCombatMotionComponent::GetActionMontagePosition() const
+{
+    const FAnimMontageInstance* Instance = GetPlayingInstance(true);
+    return Instance ? Instance->GetPosition() : -1.f;
+}
+
 FName UCombatMotionComponent::GetCurrentActionSection() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance();

@@ -46,6 +46,18 @@ void APGRCombatCharacter::PostInitializeComponents()
     {
         GetMesh()->SetAnimInstanceClass(FighterAnimClass);
     }
+    // Older equipped training Blueprints predate these two input properties.
+    if (GetClass()->GetPathName() == TEXT("/Game/Characters/Nanami/Startrail/Blueprints/BP_NanamiEquipped.BP_NanamiEquipped_C"))
+    {
+        if (!DodgeAction)
+        {
+            DodgeAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Dodge.IA_Dodge"));
+        }
+        if (!UltimateAction)
+        {
+            UltimateAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Ultimate.IA_Ultimate"));
+        }
+    }
     Motion->ActionSet = ActionSet;
     SetAnimRootMotionTranslationScale(FighterRootMotionTranslationScale);
 
