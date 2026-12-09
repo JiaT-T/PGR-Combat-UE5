@@ -1,4 +1,5 @@
-import { ENanamiOrbColor } from "ue";
+import { ENanamiOrbColor, NanamiOrbComponent as OrbComponentClass } from "ue";
+import type { CombatComponent } from "../../../CharacterRules.js";
 
 export interface OrbState {
     readonly RedStock: number;
@@ -50,7 +51,7 @@ export function resolveSignalOrb(state: OrbState | undefined, color: ENanamiOrbC
 }
 
 // 两种颜色分别按各自的一、二段动作匹配，其他动作跳过信号球结算。
-export function onOrbStarted(orbs: NanamiOrbComponent, actionId: string, instanceId: bigint): void {
+export function onOrbStarted(combat: CombatComponent, actionId: string, instanceId: bigint): void {
     const action = actionId.toLowerCase();
     const orb = signalOrbs.find(candidate =>
         candidate.opening.toLowerCase() === action || candidate.followUp.toLowerCase() === action);
@@ -58,6 +59,10 @@ export function onOrbStarted(orbs: NanamiOrbComponent, actionId: string, instanc
         return;
     }
 
+    const orbs = combat.GetOwner().GetComponentByClass<NanamiOrbComponent>(OrbComponentClass.StaticClass());
+    if (!orbs) {
+        return;
+    }
     const state = orbs.GetOrbState();
     const triple = state[orb.triplePingKey];
     if (action === orb.opening.toLowerCase()) {

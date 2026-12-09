@@ -1,11 +1,9 @@
 #pragma once
 
-#include "Combat/CombatTypes.h"
 #include "Components/ActorComponent.h"
 #include "NanamiOrbComponent.generated.h"
 
 class UCombatComponent;
-class UCombatScriptSubsystem;
 
 UENUM(BlueprintType)
 enum class ENanamiOrbColor : uint8
@@ -74,16 +72,12 @@ public:
     FNanamiOrbStateChanged OnOrbStateChanged;
 
 protected:
-    // 应用训练预设并监听同一角色已确认起播的动作。
+    // 应用训练预设，记录用于校验结算实例的战斗组件。
     virtual void BeginPlay() override;
-    // 退出关卡时移除本实例的订阅。
+    // 退出关卡时清理本角色的二段计时器。
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-    // 仅在动作成功开始后通知脚本结算，淡出和结束回调不扣资源。
-    UFUNCTION()
-    void OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event);
-
     // 当前训练用例的起始库存。原作的入场库存规则确认后再提供相应预设。
     UPROPERTY(EditAnywhere, Category = "Training|Orbs", meta = (ClampMin = "0", ClampMax = "16"))
     int32 InitialRedStock = 5;
@@ -103,9 +97,6 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UCombatComponent> Combat;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UCombatScriptSubsystem> ScriptHost;
 
     UPROPERTY(EditAnywhere, Category = "Training|Orbs", meta = (ClampMin = "1", ClampMax = "3"))
     int32 TrainingBlueGroupSize = 3;

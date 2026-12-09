@@ -6,6 +6,7 @@
 
 class UAnimMontage;
 class UCombatMotionComponent;
+class UCombatScriptSubsystem;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FCombatActionChanged, FName, ActionId, int64, InstanceId, ECombatActionEvent, Event);
 
@@ -17,6 +18,13 @@ class PGRCOMBAT_API UCombatComponent : public UActorComponent
 public:
     // 仅在等待消费提前按下的输入时启用 Tick。
     UCombatComponent();
+
+    // 在角色蓝图的 Combat 组件上选择 TypeScript 中注册的规则。
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
+    FName RuleSetId;
+
+    // 失去输入控制权时同时丢弃缓存与尚未确认的长按。
+    void CancelPlayerInput();
 
     // 取消挂在当前实例上的提前输入，角色失去控制时也要清理。
     void ClearBufferedInput();
@@ -100,6 +108,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UCombatMotionComponent> Motion = nullptr;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UCombatScriptSubsystem> ScriptHost = nullptr;
 
     UPROPERTY(EditDefaultsOnly, Category = "Combat|Input", meta = (ClampMin = "0.01", Units = "s"))
     float BasicHoldThresholdSeconds = 0.30f;

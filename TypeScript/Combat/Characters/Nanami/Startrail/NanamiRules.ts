@@ -1,22 +1,16 @@
+import type { CharacterRules, CombatComponent } from "../../../CharacterRules.js";
 import { resolveBasicAttack } from "./BasicAttack.js";
 import { ENanamiOrbColor, ENanamiWeaponForm, NanamiFormComponent, NanamiOrbComponent as OrbComponentClass } from "ue";
-import { NanamiOrbComponent, resolveSignalOrb } from "./SignalOrb.js";
+import { NanamiOrbComponent, onOrbStarted, resolveSignalOrb } from "./SignalOrb.js";
 import { NanamiForm, resolveYellowOrb } from "./YellowOrb.js";
 
-export interface CombatComponent {
-    // 读取角色此刻正在播放的动作，空闲时 UE 返回 None。
-    GetActiveActionId(): string;
-    // 查询当前动作是否配置了技能收势接普攻的窗口。
-    HasBasicFollowUp(): boolean;
-    // 定位发出输入的角色，只在该角色上查找专属组件。
-    GetOwner(): {
-        // 通过 UE 类型定位七实的信号球组件。
-        GetComponentByClass<T>(componentClass: unknown): T | undefined;
-    };
-}
+export const nanamiStartrailRules: CharacterRules = {
+    resolveAction: resolveNanamiAction,
+    onActionStarted: onOrbStarted,
+};
 
 // 按输入指令分派七实的动作规则，未知指令返回空动作。
-export function resolveNanamiAction(combat: CombatComponent, command: string, phase: string, directional = false): string {
+function resolveNanamiAction(combat: CombatComponent, command: string, phase: string, directional: boolean): string {
     if (command === "Dodge" && phase === "Pressed") {
         return directional ? "DodgeTravel" : "DodgeBack";
     }

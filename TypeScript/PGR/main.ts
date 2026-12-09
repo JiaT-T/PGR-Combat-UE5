@@ -1,15 +1,16 @@
 import { argv } from "puerts";
-import { CombatComponent, resolveNanamiAction } from "../Combat/Nanami/NanamiRules.js";
-import { NanamiOrbComponent, onOrbStarted } from "../Combat/Nanami/SignalOrb.js";
+import { findCharacterRules } from "../Combat/CharacterRoster.js";
+import type { CharacterRules } from "../Combat/CharacterRules.js";
 
 interface CombatScriptHost {
-    ActionResolver: {
-        // 注册供原生战斗组件调用的选招回调。
-        Bind(callback: (combat: CombatComponent, command: string, phase: string, directional: boolean) => string): void;
+    RuleSetLookup: {
+        Bind(callback: (ruleSetId: string) => boolean): void;
     };
-    NanamiOrbActionStarted: {
-        // 注册七实动作确认起播后的资源结算。
-        Bind(callback: (orbs: NanamiOrbComponent, actionId: string, instanceId: bigint) => void): void;
+    ActionResolver: {
+        Bind(callback: CharacterRules["resolveAction"]): void;
+    };
+    ActionStarted: {
+        Bind(callback: NonNullable<CharacterRules["onActionStarted"]>): void;
     };
     // 通知原生宿主，脚本已完成选招规则的注册。
     ConfirmStartup(): void;
@@ -20,7 +21,9 @@ if (!host) {
     throw new Error("Missing CombatHost startup argument");
 }
 
-// 将原生输入委托转发给七实的动作选择规则。
-host.ActionResolver.Bind(resolveNanamiAction);
-host.NanamiOrbActionStarted.Bind(onOrbStarted);
+host.RuleSetLookup.Bind(id => findCharacterRules(id) !== undefined);
+host.ActionResolver.Bind((combat, command, phase, directional) =>
+    findCharacterRules(combat.RuleSetId)?.resolveAction(combat, command, phase, directional) ?? "");
+host.ActionStarted.Bind((combat, actionId, instanceId) =>
+    findCharacterRules(combat.RuleSetId)?.onActionStarted?.(combat, actionId, instanceId));
 host.ConfirmStartup();

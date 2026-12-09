@@ -2,15 +2,13 @@
 #include "Combat/NanamiFormComponent.h"
 
 #include "Combat/CombatComponent.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "GameFramework/Actor.h"
-#include "Scripting/CombatScriptSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNanamiOrbs, Log, All);
 
-// 读取本角色的训练预设，并在战斗组件和脚本宿主可用时注册动作回调。
+// 读取本角色的训练预设，保留战斗组件以校验每次资源提交的实例。
 void UNanamiOrbComponent::BeginPlay()
 {
     Super::BeginPlay();
@@ -20,36 +18,16 @@ void UNanamiOrbComponent::BeginPlay()
     OrbState.Stars = bRefillTrainingStars ? 2 : FMath::Clamp(InitialStars, 0, 2);
     LastAppliedInstanceId = 0;
     Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
-    ScriptHost = UGameInstance::GetSubsystem<UCombatScriptSubsystem>(GetWorld()->GetGameInstance());
-    if (Combat && ScriptHost)
-    {
-        Combat->OnActionChanged.AddUniqueDynamic(this, &ThisClass::OnCombatActionChanged);
-    }
     OnOrbStateChanged.Broadcast(OrbState);
 }
 
-// 先解除战斗回调，以免角色退出后继续接收动作通知。
+// 退场后停止二段计时并关闭资源提交。
 void UNanamiOrbComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-    if (Combat)
-    {
-        Combat->OnActionChanged.RemoveDynamic(this, &ThisClass::OnCombatActionChanged);
-        Combat = nullptr;
-    }
+    Combat = nullptr;
     GetWorld()->GetTimerManager().ClearTimer(RedFollowUpTimer);
     GetWorld()->GetTimerManager().ClearTimer(BlueFollowUpTimer);
-    ScriptHost = nullptr;
     Super::EndPlay(EndPlayReason);
-}
-
-// 只把仍在播放的新实例交给角色脚本，避免旧段结束或重复通知改写球态。
-void UNanamiOrbComponent::OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event)
-{
-    if (Event == ECombatActionEvent::Started && Combat && Combat->GetActiveInstanceId() == InstanceId
-        && InstanceId > LastAppliedInstanceId)
-    {
-        ScriptHost->NanamiOrbActionStarted.ExecuteIfBound(this, ActionId, InstanceId);
-    }
 }
 
 // 默认没有敌方攻击上下文，后续由战斗场景提供格挡机会。
