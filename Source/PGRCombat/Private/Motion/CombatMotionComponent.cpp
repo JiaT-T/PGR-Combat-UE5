@@ -2,28 +2,13 @@
 #include "NanamiLocalVfxComponent.h"
 
 #include "Animation/AnimInstance.h"
-#include "Combat/NanamiFormComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/Character.h"
 #include "Motion/CombatActionSet.h"
+#include "Motion/CombatFormProvider.h"
 
 namespace
 {
-    // 盾斧优先选用当前动作的形态变体，未配置变体的动作沿用默认 Ability。
-    const UCombatMontageAbility* FindAbility(const UCombatActionSet& Set, FName ActionId, const ACharacter& Character)
-    {
-        const auto* Form = Character.FindComponentByClass<UNanamiFormComponent>();
-        if (Form && Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe)
-        {
-            if (const auto* Variant = Set.ShieldAxeAbilities.Find(ActionId))
-            {
-                return Variant->GetDefaultObject();
-            }
-        }
-        const auto* Default = Set.Abilities.Find(ActionId);
-        return Default ? Default->GetDefaultObject() : nullptr;
-    }
-
     // 按当前播放位置区分提前按下和即按即切，关窗后的新按键直接忽略。
     ECombatChainWindow ReadChainWindow(const FAnimMontageInstance* Instance,
         const FCombatAbilityWindow& Buffer, const FCombatAbilityWindow& Chain, float StartTolerance = 0.f)
@@ -54,7 +39,9 @@ bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, 
     {
         return false;
     }
-    const UCombatMontageAbility* Ability = FindAbility(*ActionSet, ActionId, *Character);
+    const UActorComponent* Form = Character->FindComponentByInterface(UCombatFormProvider::StaticClass());
+    const FName FormKey = Form ? ICombatFormProvider::Execute_GetCombatFormKey(Form) : NAME_None;
+    const UCombatMontageAbility* Ability = ActionSet->FindAbilityClass(ActionId, FormKey).GetDefaultObject();
     if (!Ability || Ability->Command != Command)
     {
         return false;

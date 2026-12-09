@@ -2,6 +2,7 @@
 
 #include "Combat/CombatInputHandler.h"
 #include "Components/ActorComponent.h"
+#include "Motion/CombatFormProvider.h"
 #include "UObject/SoftObjectPtr.h"
 #include "NanamiFormComponent.generated.h"
 
@@ -19,7 +20,7 @@ enum class ENanamiWeaponForm : uint8
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FNanamiFormChanged, ENanamiWeaponForm, Form);
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent))
-class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent, public ICombatInputHandler
+class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent, public ICombatInputHandler, public ICombatFormProvider
 {
     GENERATED_BODY()
 
@@ -29,6 +30,7 @@ public:
 
     bool HandleCombatInput(ECombatCommand Command, ECombatInputPhase Phase, const FVector& WorldDirection) override;
     void CancelPendingCombatInput() override { CancelYellow(); }
+    FName GetCombatFormKey_Implementation() const override;
 
     // 读取当前已经生效的武器形态。
     UFUNCTION(BlueprintPure, Category = "Form")
