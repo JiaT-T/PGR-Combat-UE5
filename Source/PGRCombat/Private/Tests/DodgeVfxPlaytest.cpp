@@ -1,6 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
@@ -65,6 +68,11 @@ bool FDodgeVfxPlaytest::RunTest(const FString&)
             {
                 const bool bAxe=Form->GetWeaponForm()==ENanamiWeaponForm::ShieldAxe;
                 TestEqual(TEXT("Weapon form matches"),bAxe,Phase>=2);
+                const UAnimInstance* Anim = Pawn->GetMesh()->GetAnimInstance();
+                const FString ExpectedMontage = FString::Printf(TEXT("AM_%s%s"),
+                    Phase >= 2 ? TEXT("Axe") : TEXT("Sword"), *Expected.ToString());
+                TestEqual(TEXT("Dodge plays the montage for this form and direction"),
+                    GetNameSafe(Anim ? Anim->GetCurrentActiveMontage() : nullptr), ExpectedMontage);
                 UE_LOG(LogTemp,Display,TEXT("PGR_DODGE_TEST phase=%d action=%s shot=%d"),Phase,*Expected.ToString(),Shots);
                 bSeen=true;
             }

@@ -11,6 +11,8 @@
 namespace
 {
     constexpr float RequiredStarlight = 50.f;
+    const FName SwordShieldForm(TEXT("SwordShield"));
+    const FName ShieldAxeForm(TEXT("ShieldAxe"));
     const FName SwordToAxe(TEXT("YellowSwordToAxe"));
     const FName AxeToSword(TEXT("YellowAxeToSword"));
     const FName YellowHold(TEXT("YellowHold"));
@@ -22,6 +24,11 @@ UNanamiFormComponent::UNanamiFormComponent()
 {
     PrimaryComponentTick.bCanEverTick = true;
     PrimaryComponentTick.bStartWithTickEnabled = false;
+}
+
+FName UNanamiFormComponent::GetCombatFormKey_Implementation() const
+{
+    return WeaponForm == ENanamiWeaponForm::ShieldAxe ? ShieldAxeForm : SwordShieldForm;
 }
 
 // 初始化角色资源，监听经播放组件确认过的动作实例。
