@@ -1,23 +1,27 @@
 #pragma once
 
+#include "Camera/TrainingCameraCurveProvider.h"
 #include "Components/ActorComponent.h"
 #include "Motion/CombatEffectNotifyOverride.h"
+#include "UObject/SoftObjectPath.h"
 #include "NanamiLocalVfxComponent.generated.h"
 
 class UAnimInstance;
 class UAnimSequenceBase;
+class UMaterialInterface;
 class UProceduralMeshComponent;
 class USkeletalMeshComponent;
 class UCombatMotionComponent;
 struct FCombatMontagePlayback;
 
-UCLASS(ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
-class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride
+UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
+class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride, public ITrainingCameraCurveProvider
 {
     GENERATED_BODY()
 
 public:
     UNanamiLocalVfxComponent();
+    FString GetTrainingCameraCurveFile(FName Action) const override;
     bool ReplacesEffectNotify(const USkeletalMeshComponent& Mesh, const UAnimSequenceBase& Animation,
         const UAnimNotify& Notify) const override;
 
@@ -28,6 +32,16 @@ protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+    UPROPERTY(Config)
+    FDirectoryPath VfxRoot;
+
+    UPROPERTY(Config)
+    TSoftObjectPtr<UMaterialInterface> SwordTrailMaterial;
+
+    UPROPERTY(Config)
+    FFilePath Attack99CameraFile;
+
+    FString DataPath(const FString& Filename) const;
     void OnMontageStarted(const FCombatMontagePlayback& Playback);
     TWeakObjectPtr<UCombatMotionComponent> Motion;
 

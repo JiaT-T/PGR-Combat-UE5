@@ -1,4 +1,5 @@
 #include "Camera/TrainingCamera.h"
+#include "Camera/TrainingCameraCurveProvider.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
@@ -83,68 +84,66 @@ ATrainingCamera::ATrainingCamera(const FObjectInitializer& ObjectInitializer)
 {
 }
 
+// 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
+TArray<UTrainingCameraComponent::FAttack99PreviewKey> UTrainingCameraComponent::LoadAttack99Preview(const ACharacter& Character)
+{
+    if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableAttack99Camera")))
+    {
+        return {};
+    }
+    FString Path;
+    if (!FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
+    {
+        const auto* Source = Character.FindComponentByInterface<ITrainingCameraCurveProvider>();
+        const FString File = Source ? Source->GetTrainingCameraCurveFile(TEXT("Attack99")) : FString();
+        if (File.IsEmpty())
+        {
+            return {};
+        }
+        Path = FPaths::Combine(FPaths::ProjectContentDir(), File);
+    }
+    TArray<FString> Lines;
+    TArray<FAttack99PreviewKey> Keys;
+    if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.Num() < 3)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("PGR_CAMERA99 missing curve file; using ordinary follow camera"));
+        return {};
+    }
+    for (int32 Index = 1; Index < Lines.Num(); ++Index)
+    {
+        TArray<FString> Cells;
+        Lines[Index].ParseIntoArray(Cells, TEXT(","), false);
+        double V[9];
+        if (Cells.Num() != 10)
+        {
+            return {};
+        }
+        for (int32 Col = 0; Col < 9; ++Col)
+        {
+            if (!LexTryParseString(V[Col], *Cells[Col + 1]) || !FMath::IsFinite(V[Col]))
+            {
+                return {};
+            }
+        }
+        if (V[0] < 0 || (!Keys.IsEmpty() && V[0] <= Keys.Last().Time) || V[8] <= 1 || V[8] >= 175)
+        {
+            return {};
+        }
+        // 按 Unity 的右、上、前轴转到 UE，并将距离换算为厘米。
+        const double VFov = V[8];
+        const FQuat Rotation(V[6], V[4], V[5], V[7]);
+        if (Rotation.SizeSquared() < 0.8 || Rotation.SizeSquared() > 1.2)
+        {
+            return {};
+        }
+        Keys.Add({float(V[0]), FVector(V[3], V[1], V[2]) * 100.0, Rotation.GetNormalized(), float(VFov)});
+    }
+    UE_LOG(LogTemp, Display, TEXT("PGR_CAMERA99 loaded %d verified samples"), Keys.Num());
+    return Keys;
+}
+
 namespace
 {
-    struct FAttack99PreviewKey
-    {
-        float Time;
-        FVector LocalPosition;
-        FQuat LocalRotation;
-        float VerticalFov;
-    };
-
-    // 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
-    TArray<FAttack99PreviewKey> LoadAttack99Preview()
-    {
-        if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableAttack99Camera")))
-        {
-            return {};
-        }
-        FString Path;
-        if (!FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
-        {
-            Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Camera/Nanami/Attack99.csv"));
-        }
-        TArray<FString> Lines;
-        TArray<FAttack99PreviewKey> Keys;
-        if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.Num() < 3)
-        {
-            UE_LOG(LogTemp, Warning, TEXT("PGR_CAMERA99 missing curve file; using ordinary follow camera"));
-            return {};
-        }
-        for (int32 Index = 1; Index < Lines.Num(); ++Index)
-        {
-            TArray<FString> Cells;
-            Lines[Index].ParseIntoArray(Cells, TEXT(","), false);
-            double V[9];
-            if (Cells.Num() != 10)
-            {
-                return {};
-            }
-            for (int32 Col = 0; Col < 9; ++Col)
-            {
-                if (!LexTryParseString(V[Col], *Cells[Col + 1]) || !FMath::IsFinite(V[Col]))
-                {
-                    return {};
-                }
-            }
-            if (V[0] < 0 || (!Keys.IsEmpty() && V[0] <= Keys.Last().Time) || V[8] <= 1 || V[8] >= 175)
-            {
-                return {};
-            }
-            // 按 Unity 的右、上、前轴转到 UE，并将距离换算为厘米。
-            const double VFov = V[8];
-            const FQuat Rotation(V[6], V[4], V[5], V[7]);
-            if (Rotation.SizeSquared() < 0.8 || Rotation.SizeSquared() > 1.2)
-            {
-                return {};
-            }
-            Keys.Add({float(V[0]), FVector(V[3], V[1], V[2]) * 100.0, Rotation.GetNormalized(), float(VFov)});
-        }
-        UE_LOG(LogTemp, Display, TEXT("PGR_CAMERA99 loaded %d verified samples"), Keys.Num());
-        return Keys;
-    }
-
     // 腾空时混合特殊镜头，落地和收势仍由普通跟随镜头取景。
     float Attack99PreviewWeight(float Time)
     {
@@ -157,7 +156,14 @@ namespace
 // 按当前 Attack99 实例采样混合，只改变画面，不修改动作和技能状态。
 void UTrainingCameraComponent::ApplyAttack99CameraPreview(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime)
 {
-    static const TArray<FAttack99PreviewKey> Keys = LoadAttack99Preview();
+    if (CurveOwner.Get() != &Character)
+    {
+        CurveOwner = &Character;
+        CameraCurveKeys = LoadAttack99Preview(Character);
+        CameraPreviewInstance = 0;
+        CameraPreviewLastWeight = 0.f;
+    }
+    const TArray<FAttack99PreviewKey>& Keys = CameraCurveKeys;
     if (Keys.IsEmpty())
     {
         return;

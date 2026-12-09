@@ -38,7 +38,18 @@ private:
     TSet<FName> SmoothedFramingActions;
 
     // 仅在 Attack99 腾空段使用招式镜头，收势回到普通跟随。
+    struct FAttack99PreviewKey
+    {
+        float Time;
+        FVector LocalPosition;
+        FQuat LocalRotation;
+        float VerticalFov;
+    };
+
+    static TArray<FAttack99PreviewKey> LoadAttack99Preview(const ACharacter& Character);
     void ApplyAttack99CameraPreview(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime);
+    TWeakObjectPtr<const ACharacter> CurveOwner;
+    TArray<FAttack99PreviewKey> CameraCurveKeys;
     int64 CameraPreviewInstance = 0;
     FVector CameraPreviewStart = FVector::ZeroVector;
     FQuat CameraPreviewHeading = FQuat::Identity;
