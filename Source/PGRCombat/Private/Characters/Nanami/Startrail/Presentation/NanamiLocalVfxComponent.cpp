@@ -16,6 +16,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/MemoryReader.h"
@@ -26,12 +27,6 @@ namespace
 {
     const FName WeaponAnchor(TEXT("Bip001Prop2"));
     const FName PelvisAnchor(TEXT("Bip001Pelvis"));
-
-    // 七实运行时使用的特效时间线和网格快照。
-    FString DataPath(const FString& Filename)
-    {
-        return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data"), Filename);
-    }
 
     // 标记蓝球白色线芯的可见脉冲帧，覆盖低帧率跳过单帧的情况。
     bool IsBoltPulse(const FString& Layer, int32 Frame)
@@ -118,6 +113,18 @@ UNanamiLocalVfxComponent::UNanamiLocalVfxComponent()
     PrimaryComponentTick.bCanEverTick = true;
     PrimaryComponentTick.bStartWithTickEnabled = false;
     PrimaryComponentTick.TickGroup = TG_PostPhysics;
+}
+
+FString UNanamiLocalVfxComponent::DataPath(const FString& Filename) const
+{
+    FString Root;
+    return FPackageName::TryConvertLongPackageNameToFilename(VfxRoot.Path, Root)
+        ? FPaths::Combine(Root, TEXT("Data"), Filename) : FString();
+}
+
+FString UNanamiLocalVfxComponent::GetTrainingCameraCurveFile(FName Action) const
+{
+    return Action == TEXT("Attack99") ? Attack99CameraFile.FilePath : FString();
 }
 
 void UNanamiLocalVfxComponent::InitializeComponent()
@@ -431,7 +438,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const FString Scope = Cue.Clip == TEXT("Attack03_SwordCharge")
             ? (Layer.StartsWith(TEXT("A102")) ? TEXT("Attack04_Charge") :
                 Layer.StartsWith(TEXT("A101")) ? TEXT("Attack03_Blade") : TEXT("Attack03_Air")) : Cue.Clip;
-        const FString Path = FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/%s/Native/%s.%s"), *Scope, *Asset, *Asset);
+        const FString Path = FString::Printf(TEXT("%s/%s/Native/%s.%s"), *VfxRoot.Path, *Scope, *Asset, *Asset);
         UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
         if (!Material)
         {

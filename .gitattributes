@@ -9,5 +9,5 @@
 *.umap filter=lfs diff=lfs merge=lfs -text
 *.fbx filter=lfs diff=lfs merge=lfs -text
 *.blend filter=lfs diff=lfs merge=lfs -text
-Content/LocalOnly/NanamiVfx/**/*.pgrfx filter=lfs diff=lfs merge=lfs -text
-Content/LocalOnly/NanamiVfx/**/*.csv -text
+Content/Characters/Nanami/Startrail/VFX/Data/*.pgrfx filter=lfs diff=lfs merge=lfs -text
+Content/Characters/Nanami/Startrail/VFX/Data/*.csv -text
