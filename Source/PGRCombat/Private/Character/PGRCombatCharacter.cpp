@@ -2,8 +2,7 @@
 
 #include "Camera/CameraComponent.h"
 #include "Combat/CombatComponent.h"
-#include "Combat/CombatTypes.h"
-#include "Combat/NanamiFormComponent.h"
+#include "Combat/CombatInputHandler.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/LocalPlayer.h"
@@ -89,12 +88,11 @@ void APGRCombatCharacter::RemoveCombatMapping()
     }
     if (Combat)
     {
-        Combat->ClearBufferedInput();
-        Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Canceled);
+        Combat->CancelPlayerInput();
     }
-    if (UNanamiFormComponent* Form = FindComponentByClass<UNanamiFormComponent>())
+    if (ICombatInputHandler* Handler = FindComponentByInterface<ICombatInputHandler>())
     {
-        Form->CancelYellow();
+        Handler->CancelPendingCombatInput();
     }
     // 输入映射挂在 LocalPlayer 上，失去控制时需要主动移除本角色的映射。
     if (InputSubsystem.IsValid() && CombatMapping)
@@ -124,44 +122,36 @@ void APGRCombatCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
     Super::EndPlay(EndPlayReason);
 }
 
-// 绑定持续移动与战斗指令，黄球单独接收按下、松开和取消。
+// 保留战斗按键先于同帧移动输入的派发顺序。
 void APGRCombatCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
     Super::SetupPlayerInputComponent(PlayerInputComponent);
     auto* Input = Cast<UEnhancedInputComponent>(PlayerInputComponent);
-    if (Input && BasicAttackAction)
+    if (!Input)
     {
-        Input->BindAction(BasicAttackAction, ETriggerEvent::Started, this, &ThisClass::OnBasicAttackPressed);
-        Input->BindAction(BasicAttackAction, ETriggerEvent::Completed, this, &ThisClass::OnBasicAttackReleased);
-        Input->BindAction(BasicAttackAction, ETriggerEvent::Canceled, this, &ThisClass::OnBasicAttackCanceled);
+        return;
     }
-    if (Input && BlueOrbAction)
+    const auto BindCommand = [this, Input](const UInputAction* Action, ECombatCommand Command)
     {
-        Input->BindAction(BlueOrbAction, ETriggerEvent::Started, this, &ThisClass::OnBlueOrbPressed);
-    }
-    if (Input && RedOrbAction)
-    {
-        Input->BindAction(RedOrbAction, ETriggerEvent::Started, this, &ThisClass::OnRedOrbPressed);
-    }
-    if (Input && UltimateAction)
-    {
-        Input->BindAction(UltimateAction, ETriggerEvent::Started, this, &ThisClass::OnUltimatePressed);
-    }
-    if (Input && YellowOrbAction)
-    {
-        if (UNanamiFormComponent* Form = FindComponentByClass<UNanamiFormComponent>())
+        if (!Action)
         {
-            Input->BindAction(YellowOrbAction, ETriggerEvent::Started, Form, &UNanamiFormComponent::PressYellow);
-            Input->BindAction(YellowOrbAction, ETriggerEvent::Completed, Form, &UNanamiFormComponent::ReleaseYellow);
-            Input->BindAction(YellowOrbAction, ETriggerEvent::Canceled, Form, &UNanamiFormComponent::CancelYellow);
+            return;
         }
-    }
-    if (Input && DodgeAction)
-    {
-        Input->BindAction(DodgeAction, ETriggerEvent::Started, this, &ThisClass::OnDodgePressed);
-    }
-    // 同帧的出招与松键确认先于持续方向输入处理。
-    if (Input && MoveAction)
+        Input->BindAction(Action, ETriggerEvent::Started, this, &ThisClass::OnCombatInput, Command, ECombatInputPhase::Pressed);
+        if (CommandsWithRelease.Contains(Command))
+        {
+            Input->BindAction(Action, ETriggerEvent::Completed, this, &ThisClass::OnCombatInput, Command, ECombatInputPhase::Released);
+            Input->BindAction(Action, ETriggerEvent::Canceled, this, &ThisClass::OnCombatInput, Command, ECombatInputPhase::Canceled);
+        }
+    };
+    BindCommand(BasicAttackAction, ECombatCommand::BasicAttack);
+    BindCommand(BlueOrbAction, ECombatCommand::BlueOrb);
+    BindCommand(RedOrbAction, ECombatCommand::RedOrb);
+    BindCommand(UltimateAction, ECombatCommand::Ultimate);
+    BindCommand(YellowOrbAction, ECombatCommand::YellowOrb);
+    BindCommand(DodgeAction, ECombatCommand::Dodge);
+
+    if (MoveAction)
     {
         Input->BindAction(MoveAction, ETriggerEvent::Triggered, this, &ThisClass::OnMove);
     }
@@ -188,12 +178,12 @@ FVector APGRCombatCharacter::GetWorldMoveDirection(FVector2D Axis) const
 }
 
 // Enhanced Input 在派发回调前已计算这帧的方向，方向键和闪避键可以同帧按下。
-void APGRCombatCharacter::OnDodgePressed()
+FVector APGRCombatCharacter::GetDodgeInputDirection() const
 {
     const APlayerController* Player = Cast<APlayerController>(Controller);
     const UEnhancedPlayerInput* Input = Player ? Cast<UEnhancedPlayerInput>(Player->PlayerInput) : nullptr;
     const FVector2D Axis = Input && MoveAction ? Input->GetActionValue(MoveAction).Get<FVector2D>() : FVector2D::ZeroVector;
-    Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed, GetWorldMoveDirection(Axis));
+    return GetWorldMoveDirection(Axis);
 }
 
 // 位移全量朝按键方向投射，只给角色本帧允许的转角。两者仍由角色移动组件执行。
@@ -237,38 +227,13 @@ void APGRCombatCharacter::OnCombatActionChanged(FName, int64, ECombatActionEvent
     Movement->bOrientRotationToMovement = !bActionActive;
 }
 
-// 按下必杀键时沿用统一的动作启动、打断与衔接入口。
-void APGRCombatCharacter::OnUltimatePressed()
+void APGRCombatCharacter::OnCombatInput(ECombatCommand Command, ECombatInputPhase Phase)
 {
-    Combat->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed);
-}
-
-// 向战斗组件提交一次普攻按下指令。
-void APGRCombatCharacter::OnBasicAttackPressed()
-{
-    Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Pressed);
-}
-
-// 将普攻输入结束作为松开指令提交给战斗组件。
-void APGRCombatCharacter::OnBasicAttackReleased()
-{
-    Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Released);
-}
-
-// 保留输入取消的语义，供脚本区分取消与正常松开。
-void APGRCombatCharacter::OnBasicAttackCanceled()
-{
-    Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Canceled);
-}
-
-// 每次按下红球键立即提交一次输入。
-void APGRCombatCharacter::OnRedOrbPressed()
-{
-    Combat->SubmitInput(ECombatCommand::RedOrb, ECombatInputPhase::Pressed);
-}
-
-// 按下当帧提交一次蓝球指令。
-void APGRCombatCharacter::OnBlueOrbPressed()
-{
-    Combat->SubmitInput(ECombatCommand::BlueOrb, ECombatInputPhase::Pressed);
+    const FVector Direction = Command == ECombatCommand::Dodge && Phase == ECombatInputPhase::Pressed
+        ? GetDodgeInputDirection() : FVector::ZeroVector;
+    ICombatInputHandler* Handler = FindComponentByInterface<ICombatInputHandler>();
+    if (!Handler || !Handler->HandleCombatInput(Command, Phase, Direction))
+    {
+        Combat->SubmitInput(Command, Phase, Direction);
+    }
 }

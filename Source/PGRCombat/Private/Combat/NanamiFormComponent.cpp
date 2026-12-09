@@ -128,6 +128,28 @@ bool UNanamiFormComponent::IsYellowHoldExitSection(FName Section) const
     return HoldInstanceId != 0 && Motion && !Section.IsNone() && Section == Motion->GetExitSection();
 }
 
+bool UNanamiFormComponent::HandleCombatInput(ECombatCommand Command, ECombatInputPhase Phase, const FVector&)
+{
+    if (Command != ECombatCommand::YellowOrb)
+    {
+        return false;
+    }
+    switch (Phase)
+    {
+    case ECombatInputPhase::Pressed:
+        PressYellow();
+        return true;
+    case ECombatInputPhase::Released:
+        ReleaseYellow();
+        return true;
+    case ECombatInputPhase::Canceled:
+        CancelYellow();
+        return true;
+    default:
+        return false;
+    }
+}
+
 // 每次真正的按下只建立一个计时器，收刀期间忽略新的手势。
 void UNanamiFormComponent::PressYellow()
 {

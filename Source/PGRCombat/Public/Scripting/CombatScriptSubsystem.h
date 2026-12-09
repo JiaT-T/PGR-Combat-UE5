@@ -10,13 +10,14 @@ namespace puerts
 }
 
 class UCombatComponent;
-class UNanamiOrbComponent;
+
+DECLARE_DYNAMIC_DELEGATE_RetVal_OneParam(bool, FHasCombatRuleSet, FName, RuleSetId);
 
 DECLARE_DYNAMIC_DELEGATE_RetVal_FourParams(
     FName, FResolveCombatAction, UCombatComponent*, Combat, const FString&, Command, const FString&, Phase, bool, bDirectional);
 
 DECLARE_DYNAMIC_DELEGATE_ThreeParams(
-    FNanamiOrbActionStarted, UNanamiOrbComponent*, Orbs, FName, ActionId, int64, InstanceId);
+    FCombatScriptActionStarted, UCombatComponent*, Combat, FName, ActionId, int64, InstanceId);
 
 UCLASS()
 class PGRCOMBAT_API UCombatScriptSubsystem : public UGameInstanceSubsystem
@@ -32,11 +33,16 @@ public:
     // 查询本次输入对应的动作，未选中时返回空标识。
     FName ResolveAction(UCombatComponent* Combat, ECombatCommand Command, ECombatInputPhase Phase, bool bDirectional = false) const;
 
+    bool HasRuleSet(FName RuleSetId) const;
+
+    UPROPERTY()
+    FHasCombatRuleSet RuleSetLookup;
+
     UPROPERTY()
     FResolveCombatAction ActionResolver;
 
     UPROPERTY()
-    FNanamiOrbActionStarted NanamiOrbActionStarted;
+    FCombatScriptActionStarted ActionStarted;
 
     // 接收脚本的启动回执并校验选招入口。
     UFUNCTION()
