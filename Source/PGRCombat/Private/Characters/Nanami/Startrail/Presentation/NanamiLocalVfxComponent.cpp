@@ -1,5 +1,6 @@
 ﻿#include "NanamiLocalVfxComponent.h"
 #include "Motion/CombatMotionComponent.h"
+#include "Motion/PGRAnimNotify_WorldNiagaraOnce.h"
 #include "Combat/CombatComponent.h"
 
 #include "Animation/AnimInstance.h"
@@ -26,7 +27,7 @@ namespace
     const FName WeaponAnchor(TEXT("Bip001Prop2"));
     const FName PelvisAnchor(TEXT("Bip001Pelvis"));
 
-    // 返回不随仓库分发的特效快照目录。
+    // 七实运行时使用的特效时间线和网格快照。
     FString DataPath(const FString& Filename)
     {
         return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data"), Filename);
@@ -111,71 +112,117 @@ namespace
     }
 }
 
-// 仅在匹配七实剑盾蒙太奇的本机训练中启动表现时间线，不改动作规则。
-void UNanamiLocalVfxComponent::TrackMontage(USkeletalMeshComponent& Mesh, UAnimInstance& Anim,
-    const UAnimMontage& Montage, FName ActionId, int32 InstanceId, float SectionStart)
+UNanamiLocalVfxComponent::UNanamiLocalVfxComponent()
 {
-    AActor* Owner = Mesh.GetOwner();
+    bWantsInitializeComponent = true;
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;
+    PrimaryComponentTick.TickGroup = TG_PostPhysics;
+}
+
+void UNanamiLocalVfxComponent::InitializeComponent()
+{
+    Super::InitializeComponent();
+    const UWorld* World = GetWorld();
+    if (World && World->IsGameWorld() && World->GetNetMode() != NM_DedicatedServer)
+    {
+        Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
+        if (Motion.IsValid())
+        {
+            Motion->OnMontageStarted.AddUObject(this, &ThisClass::OnMontageStarted);
+        }
+    }
+}
+
+void UNanamiLocalVfxComponent::UninitializeComponent()
+{
+    if (Motion.IsValid())
+    {
+        Motion->OnMontageStarted.RemoveAll(this);
+        Motion.Reset();
+    }
+    if (CharacterMesh.IsValid())
+    {
+        RemoveTickPrerequisiteComponent(CharacterMesh.Get());
+        CharacterMesh.Reset();
+    }
+    SetComponentTickEnabled(false);
+    ResetSwordTrail();
+    for (FPlayback& Effect : Active)
+    {
+        DestroyPlayback(Effect);
+    }
+    Active.Reset();
+    Pending.Reset();
+    Cues.Reset();
+    Clips.Reset();
+    PlannedAnim.Reset();
+    PlannedMontageId = INDEX_NONE;
+    Super::UninitializeComponent();
+}
+
+void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Playback)
+{
+    const FName ActionId = Playback.ActionId;
+    const UAnimMontage& Montage = Playback.Montage;
     const FString ExpectedMontage =
         ActionId == TEXT("YellowSwordToAxe") ? TEXT("AM_YellowTapSwordToAxe") :
         ActionId == TEXT("YellowAxeToSword") ? TEXT("AM_YellowTapAxeToSword") :
         TEXT("AM_Equipped") + ActionId.ToString();
-    if (!Owner || !Mesh.GetWorld() || !Mesh.GetWorld()->IsGameWorld() || Mesh.GetWorld()->GetNetMode() == NM_DedicatedServer ||
-        (Montage.GetName() != ExpectedMontage &&
+    if (Montage.GetName() != ExpectedMontage &&
          !(ActionId == TEXT("DodgeBack") && (Montage.GetFName() == TEXT("AM_SwordDodgeBack") || Montage.GetFName() == TEXT("AM_AxeDodgeBack"))) &&
-         !(ActionId == TEXT("DodgeTravel") && (Montage.GetFName() == TEXT("AM_SwordDodgeTravel") || Montage.GetFName() == TEXT("AM_AxeDodgeTravel")))))
+         !(ActionId == TEXT("DodgeTravel") && (Montage.GetFName() == TEXT("AM_SwordDodgeTravel") || Montage.GetFName() == TEXT("AM_AxeDodgeTravel"))))
     {
         return;
     }
-    auto* Vfx = Owner->FindComponentByClass<UNanamiLocalVfxComponent>();
-    if (!Vfx)
+    if (Cues.IsEmpty() && !ReadCues())
     {
-        Vfx = NewObject<UNanamiLocalVfxComponent>(Owner);
-        if (!Vfx->ReadCues())
+        return;
+    }
+    USkeletalMeshComponent& Mesh = Playback.Mesh;
+    if (CharacterMesh.Get() != &Mesh)
+    {
+        if (CharacterMesh.IsValid())
         {
-            return;
+            RemoveTickPrerequisiteComponent(CharacterMesh.Get());
         }
-        Vfx->CharacterMesh = &Mesh;
-        Vfx->PrimaryComponentTick.bCanEverTick = true;
-        Vfx->PrimaryComponentTick.TickGroup = TG_PostPhysics;
-        Owner->AddInstanceComponent(Vfx);
-        Vfx->RegisterComponent();
-        Vfx->AddTickPrerequisiteComponent(&Mesh);
+        CharacterMesh = &Mesh;
+        AddTickPrerequisiteComponent(&Mesh);
     }
     if (ActionId == TEXT("YellowAxeToSword") && Mesh.GetBoneIndex(PelvisAnchor) != INDEX_NONE)
     {
-        Vfx->YellowReturnStartPelvisZ = Mesh.GetSocketTransform(PelvisAnchor, RTS_Component).GetLocation().Z;
+        YellowReturnStartPelvisZ = Mesh.GetSocketTransform(PelvisAnchor, RTS_Component).GetLocation().Z;
     }
-    Vfx->ResetSwordTrail();
+    ResetSwordTrail();
     if (ActionId == TEXT("Attack04"))
     {
-        Vfx->SwordTrailMontage = InstanceId;
+        SwordTrailMontage = Playback.InstanceId;
     }
-    Vfx->Pending.Reset();
-    Vfx->bYellowHoldExitSeen = ActionId != TEXT("YellowHold");
-    for (int32 I = 0; I < Vfx->Cues.Num(); ++I)
+    Pending.Reset();
+    bYellowHoldExitSeen = ActionId != TEXT("YellowHold");
+    for (int32 I = 0; I < Cues.Num(); ++I)
     {
-        if (Vfx->Cues[I].Action == ActionId)
+        if (Cues[I].Action == ActionId)
         {
-            Vfx->Pending.Add(I);
+            Pending.Add(I);
         }
     }
-    if (!Vfx->Pending.IsEmpty())
+    if (!Pending.IsEmpty())
     {
-        Vfx->PlannedAnim = &Anim;
-        Vfx->PlannedMontageId = InstanceId;
-        Vfx->PlannedSectionStart = SectionStart;
-        Vfx->SetComponentTickEnabled(true);
+        PlannedAnim = &Playback.AnimInstance;
+        PlannedMontageId = Playback.InstanceId;
+        PlannedSectionStart = Playback.StartPosition;
+        SetComponentTickEnabled(true);
     }
 }
 
 // 只在新首段已被当前角色接管时拦截旧 Niagara，避免同一刀出现两套。
-bool UNanamiLocalVfxComponent::ReplacesFirstHit(const USkeletalMeshComponent* Mesh, const UAnimSequenceBase* Animation)
+bool UNanamiLocalVfxComponent::ReplacesEffectNotify(const USkeletalMeshComponent& Mesh,
+    const UAnimSequenceBase& Animation, const UAnimNotify& Notify) const
 {
-    const AActor* Owner = Mesh ? Mesh->GetOwner() : nullptr;
-    const auto* Vfx = Owner ? Owner->FindComponentByClass<UNanamiLocalVfxComponent>() : nullptr;
-    return Vfx && Animation && Animation->GetFName() == FName(TEXT("AM_EquippedAttack01")) &&
-        Vfx->Cues.ContainsByPredicate([](const FCue& Cue) { return Cue.Clip == TEXT("Attack01"); }) &&
+    return Mesh.GetOwner() == GetOwner() && Animation.GetFName() == FName(TEXT("AM_EquippedAttack01")) &&
+        Notify.IsA<UPGRAnimNotify_WorldNiagaraOnce>() &&
+        Cues.ContainsByPredicate([](const FCue& Cue) { return Cue.Clip == TEXT("Attack01"); }) &&
         FPaths::FileExists(DataPath(TEXT("Attack01.pgrfx")));
 }
 
@@ -694,8 +741,7 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
         const float Seconds = Current->GetPosition() - PlannedSectionStart;
         if (!bYellowHoldExitSeen)
         {
-            const auto* Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
-            if (Motion && !Motion->GetExitSection().IsNone() &&
+            if (Motion.IsValid() && !Motion->GetExitSection().IsNone() &&
                 Motion->GetCurrentActionSection() == Motion->GetExitSection())
             {
                 bYellowHoldExitSeen = true;

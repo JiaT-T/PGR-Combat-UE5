@@ -1,4 +1,4 @@
-#include "Motion/NanamiLocalVfxComponent.h"
+#include "NanamiLocalVfxComponent.h"
 
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/MaterialInterface.h"

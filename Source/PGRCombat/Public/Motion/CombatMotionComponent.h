@@ -7,6 +7,18 @@
 
 class UCombatActionSet;
 class UAnimInstance;
+class USkeletalMeshComponent;
+
+// 当前播放实例的起播信息。StartPosition 是本次起播在蒙太奇中的秒数。
+struct FCombatMontagePlayback
+{
+    FName ActionId;
+    USkeletalMeshComponent& Mesh;
+    UAnimInstance& AnimInstance;
+    const UAnimMontage& Montage;
+    int32 InstanceId;
+    float StartPosition;
+};
 
 enum class ECombatChainWindow : uint8
 {
@@ -21,6 +33,9 @@ class PGRCOMBAT_API UCombatMotionComponent : public UActorComponent
     GENERATED_BODY()
 
 public:
+    DECLARE_EVENT_OneParam(UCombatMotionComponent, FOnMontageStarted, const FCombatMontagePlayback&);
+    FOnMontageStarted OnMontageStarted;
+
     UPROPERTY(EditAnywhere, Category = "Combat")
     TObjectPtr<UCombatActionSet> ActionSet = nullptr;
 
