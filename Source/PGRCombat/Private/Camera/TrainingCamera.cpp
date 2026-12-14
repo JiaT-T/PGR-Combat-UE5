@@ -36,8 +36,11 @@ UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& Obj
         static const FString Root = TEXT("/Game/OvernightPicture/TrainingCamera3/");
         if (Camera3Mode == TEXT("stockLut"))
         {
-            BattleColorLUT = LoadObject<UTexture2D>(nullptr, *(Root + TEXT("T_Camera3_Contrast2_16.T_Camera3_Contrast2_16")));
-            ensureAlways(BattleColorLUT);
+            if (FPackageName::DoesPackageExist(Root + TEXT("T_Camera3_Contrast2_16")))
+            {
+                if (auto* Lut = LoadObject<UTexture2D>(nullptr, *(Root + TEXT("T_Camera3_Contrast2_16.T_Camera3_Contrast2_16"))))
+                    BattleColorLUT = Lut;
+            }
         }
         else if (Camera3Mode == TEXT("off"))
         {
@@ -45,10 +48,12 @@ UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& Obj
         }
         else if (Camera3Mode == TEXT("encoded") || Camera3Mode == TEXT("direct") || Camera3Mode == TEXT("passthrough"))
         {
-            bOvernightSuppressLUT = true;
             const FString N = TEXT("M_OriginalLut_") + Camera3Mode;
-            OvernightCamera3Filter = LoadObject<UMaterialInterface>(nullptr, *(Root + N + TEXT(".") + N));
-            ensureAlways(OvernightCamera3Filter);
+            if (FPackageName::DoesPackageExist(Root + N))
+            {
+                OvernightCamera3Filter = LoadObject<UMaterialInterface>(nullptr, *(Root + N + TEXT(".") + N));
+                bOvernightSuppressLUT = OvernightCamera3Filter != nullptr;
+            }
         }
         UE_LOG(LogTemp, Display, TEXT("NIGHT_CAMERA3_SELECTED mode=%s lut=%s custom=%s ignore=%i"), *Camera3Mode, *GetNameSafe(BattleColorLUT), *GetNameSafe(OvernightCamera3Filter), bOvernightSuppressLUT);
     }

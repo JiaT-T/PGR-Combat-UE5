@@ -85,8 +85,13 @@ bool FNanamiToTwoGardeners::RunTest(const FString&){
    UGameplayStatics::ApplyDamage(T,Fixture,PC,P,UDamageType::StaticClass());
    if(!TestTrue(TEXT("even same attacker and correct target numeric UE callback cannot steal receipt absent its original event ID"),Bridge->DamageCallbacks==cb+2&&Bridge->AfterPublished==dd&&RT->Requests==rb)){Finish();return true;}
    TestFalse(TEXT("mismatching authenticated event ID cannot confirm valid contact"),Bridge->DeliverRecognized(T,Id,88002));
+   TestEqual(TEXT("No damage call on a bystander"),Bridge->DispatchUETransportFixture(Other,Id,1,Fixture),0.f);
+   TestEqual(TEXT("No damage call on an old instance"),Bridge->DispatchUETransportFixture(T,Prev,1,Fixture),0.f);
+   TestEqual(TEXT("No damage call on a foreign receipt"),Bridge->DispatchUETransportFixture(T,Id,88002,Fixture),0.f);
+   TestEqual(TEXT("Rejected transports do not notify other listeners"),Bridge->DamageCallbacks,cb+2);
    const float Engine=Bridge->DispatchUETransportFixture(T,Id,1,Fixture);
    if(!TestTrue(TEXT("real engine callback releases one confirmed targeted AfterDamage; magnitude is only a test transport"),Engine==Fixture&&Bridge->AfterPublished==dd+1&&Bridge->AcceptedContacts==cc+1&&RT->Requests==rb+1&&RO->Requests==ob&&RT->LastSelfMagic==900052&&RT->LastWriter.Get()==T&&RT->LastRecipient.Get()==T)){Finish();return true;}
+   TestEqual(TEXT("No damage call on replay"),Bridge->DispatchUETransportFixture(T,Id,1,Fixture),0.f);
    TestFalse(TEXT("same authenticated receipt retransmission is rejected"),Bridge->DeliverRecognized(T,Id));TestFalse(TEXT("same damaging emission/target key cannot re-arm after ack"),Bridge->AcceptHit(H,Sensor,13080102,Id));
    UGameplayStatics::ApplyDamage(T,Fixture,PC,P,UDamageType::StaticClass());const double t=W->GetTimeSeconds();
    if(!TestTrue(TEXT("engine callback replay does not duplicate source 900052 or mark a different Gardener"),RT->Requests==rb+1&&RO->Requests==ob&&Bridge->AfterPublished==dd+1&&RT->Inspect(t+.049)==EGdMarkerKnowledge::Present&&RT->Inspect(t+.050)==EGdMarkerKnowledge::ExactBoundaryUnresolved&&RT->Inspect(t+.051)==EGdMarkerKnowledge::Clear)){Finish();return true;}

@@ -292,23 +292,33 @@ bool FPGRUltVfxPlaytest::RunTest(const FString& Params)
         case 0:
             if (T > .70)
             {
+                C->SetUltimateSP(79);
+                TestFalse(TEXT("Ultimate unavailable below cost"), C->CanStartUltimate());
+                TestTrue(TEXT("Reject early input"), C->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected);
+                TestEqual(TEXT("Rejection preserves SP"), C->GetUltimateSP(), 79);
                 C->SetUltimateSP(80);
+                TestTrue(TEXT("Ultimate available at cost"), C->CanStartUltimate());
                 key(EKeys::R, true);
                 next();
             }
             break;
-        case 1: if(A==TEXT("Attack51")){key(EKeys::R,false);next();}break;
+        case 1: if(A==TEXT("Attack51")){TestEqual(TEXT("Ultimate spent SP"), C->GetUltimateSP(), 0);key(EKeys::R,false);next();}break;
         case 2: if(T-At>7&&A.IsNone()){key(EKeys::Three,true);next();}break;
         case 3: if(T-At>.06){key(EKeys::Three,false);next();}break;
         case 4:
             if (T - At > 1.2 && A.IsNone() && F->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe)
             {
+                C->SetUltimateSP(79);
+                TestFalse(TEXT("Ultimate unavailable below cost"), C->CanStartUltimate());
+                TestTrue(TEXT("Reject early input"), C->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected);
+                TestEqual(TEXT("Rejection preserves SP"), C->GetUltimateSP(), 79);
                 C->SetUltimateSP(80);
+                TestTrue(TEXT("Ultimate available at cost"), C->CanStartUltimate());
                 key(EKeys::R, true);
                 next();
             }
             break;
-        case 5: if(A==TEXT("Attack52")){key(EKeys::R,false);next();}break;
+        case 5: if(A==TEXT("Attack52")){TestEqual(TEXT("Ultimate spent SP"), C->GetUltimateSP(), 0);key(EKeys::R,false);next();}break;
         case 6: if(T-At>7&&A.IsNone()){UE_LOG(LogTemp,Display,TEXT("PGR_ULT_VFX_DONE frames=%d"),Shot);return true;}break;
         }
         return false;

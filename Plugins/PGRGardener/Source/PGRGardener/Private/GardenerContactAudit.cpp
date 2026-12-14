@@ -32,7 +32,7 @@ bool GardenerContactAuditTick(UWorld*W){
  }
  if(Warm<75){FVector off(-1,0,0);Cam->SetActorLocationAndRotation(off*400,(-off).Rotation());for(auto& K:Pool)K.Value->SetActiveSample(Warm<65?3:0,off);++Warm;return true;}
  if(num>=Cases.Num()){UE_LOG(LogTemp,Display,TEXT("GD_HITFX_AUDIT_FINISH cases=%d"),num);FPlatformMisc::RequestExitWithStatus(false,0);return true;}
- const auto&Q=Cases[num];const float Y[]={7.5,37,172.5,302,95,220,0},P[]={7.5,-11,28,51,12,44,0},R[]={4,4,4,4,7,3.2,4},A[]={48,48,48,48,57,43,48};
+ const auto&Q=Cases[num];const float Y[]={7.5,37,172.5,302,95,220,0},P[]={7.5,-11,28,51,12,44,0},R[]={4,4,4,4,7,3.2f,4},A[]={48,48,48,48,57,43,48};
  int vi=Q.Vi-264;double yaw=FMath::DegreesToRadians(Y[vi]),pitch=FMath::DegreesToRadians(P[vi]);
  const FVector To(-FMath::Cos(yaw)*FMath::Cos(pitch),FMath::Sin(yaw)*FMath::Cos(pitch),FMath::Sin(pitch));
  if(phase<0){if(Q.Skill!=old){if(Fx)Fx->SetActiveSample(0,To);Fx=Pool.FindChecked(Q.Skill);old=Q.Skill;}

@@ -2,6 +2,7 @@
 #include "Animation/AnimInstance.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/PackageName.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Combat/CombatComponent.h"
@@ -18,6 +19,7 @@ UAnimSequence* UNanamiSourceReaction::FindResolvedSequence(int32 Id, bool bAxe)
     if (Id < 22 || Id > (bAxe && !bExplicitAxe34 ? 23 : 25)) return nullptr;
     const FString Name = FString::Printf(TEXT("%s_Hit%d"), bAxe ? TEXT("Axe") : TEXT("Sword"), Id-21);
     const FString Path = FString::Printf(TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/SourceReactions/%s.%s"), *Name, *Name);
+    if (!FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path))) return nullptr;
     return LoadObject<UAnimSequence>(nullptr, *Path);
 }
 UAnimMontage* UNanamiSourceReaction::TryPlayResolvedHit(ACharacter* P, int32 Id)
