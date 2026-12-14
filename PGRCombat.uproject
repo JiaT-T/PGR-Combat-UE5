@@ -8,6 +8,11 @@
             "Name": "PGRCombat",
             "Type": "Runtime",
             "LoadingPhase": "Default"
+        },
+        {
+            "Name": "GardenerTarget",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
         }
     ],
     "Plugins": [
@@ -39,6 +44,14 @@
         },
         {
             "Name": "OvernightYellowLive",
+            "Enabled": true
+        },
+        {
+            "Name": "PGRGardener",
+            "Enabled": true
+        },
+        {
+            "Name": "NativeGardenerTree",
             "Enabled": true
         }
     ]
