@@ -8,6 +8,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/PackageName.h"
 #include "Sound/SoundWave.h"
 #include "UObject/Package.h"
 
@@ -57,7 +58,7 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
     const UWorld* World = Owner.GetWorld();
     APGRCombatCharacter* Character = Cast<APGRCombatCharacter>(&Owner);
     if (!World || World->WorldType != EWorldType::Game || World->GetNetMode() != NM_Standalone
-        || !Character || !Character->IsPlayerControlled())
+        || !Character || !Character->IsPlayerControlled() || !IsValid(Character->GetMesh()))
     {
         return;
     }
@@ -78,13 +79,17 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
         }
         const FCueSlot& Slot = Route.Slot;
         const TCHAR* Status = TEXT("no-reviewed-wave");
-        if (Slot.ReviewedSoundWave)
+        if (Slot.ReviewedSoundWave && FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(FString(Slot.ReviewedSoundWave))))
         {
             USoundWave* Wave = LoadObject<USoundWave>(nullptr, Slot.ReviewedSoundWave);
             const bool bSpawned = Wave && Wave->IsOneShot() && UGameplayStatics::SpawnSoundAttached(
                 Wave, Character->GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
                 EAttachLocation::KeepRelativeOffset, true);
             Status = bSpawned ? TEXT("submitted") : TEXT("spawn-failed");
+        }
+        else if (Slot.ReviewedSoundWave)
+        {
+            Status = TEXT("local-wave-absent");
         }
         UE_LOG(LogNanamiAudio, Display, TEXT("Action=%s Instance=%lld Montage=%s Skill=%d Event=%s Cue=%d Wave=%d Lang=%s Result=%s"),
             *ActionId.ToString(), InstanceId, *Montage->GetName(), Route.SourceSkill, Route.SourceEvent,
