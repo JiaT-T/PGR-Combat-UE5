@@ -1,7 +1,9 @@
 #include "PGRAnimNotify_WorldNiagaraOnce.h"
-#include "NanamiLocalVfxComponent.h"
 
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Motion/CombatEffectNotifyOverride.h"
 #include "Particles/ParticleSystemComponent.h"
 #include "TimerManager.h"
 
@@ -9,9 +11,16 @@
 void UPGRAnimNotify_WorldNiagaraOnce::Notify(USkeletalMeshComponent* MeshComp,
     UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference)
 {
-    if (UNanamiLocalVfxComponent::ReplacesFirstHit(MeshComp, Animation))
+    const AActor* Owner = MeshComp ? MeshComp->GetOwner() : nullptr;
+    if (Owner && Animation)
     {
-        return;
+        for (UActorComponent* Component : Owner->GetComponentsByInterface(UCombatEffectNotifyOverride::StaticClass()))
+        {
+            if (CastChecked<ICombatEffectNotifyOverride>(Component)->ReplacesEffectNotify(*MeshComp, *Animation, *this))
+            {
+                return;
+            }
+        }
     }
     Super::Notify(MeshComp, Animation, EventReference);
     UFXSystemComponent* Effect = GetSpawnedEffect();

@@ -9,6 +9,8 @@
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "InputKeyEventArgs.h"
+#include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -156,7 +158,8 @@ bool FExtraVfxPlaytest::RunTest(const FString& Parameters)
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseScrollDown,IE_Pressed,1));
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseScrollDown,IE_Released,0));
     }
-    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,World,PC,Combat,Folder,Start=-1.0,Next=0.0,Since=0.0,Shots=0,Stage=0,Key=FKey()]()mutable
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,World,PC,Combat,Folder,Start=-1.0,Next=0.0,Since=0.0,Shots=0,Stage=0,Key=FKey(),
+        bSawFirstHit=false,bSawSwordTrail=false]()mutable
     {
         const double Now=World->GetTimeSeconds();
         if(Start<0)Start=Now;
@@ -166,6 +169,31 @@ bool FExtraVfxPlaytest::RunTest(const FString& Parameters)
             AddError(FString::Printf(TEXT("Overlay input timed out stage=%d action=%s"),Stage,*Combat->GetActiveActionId().ToString()));return true;
         }
         const auto A=Combat->GetActiveActionId();
+        const bool bCheckFirstHit = A == TEXT("Attack01") && !bSawFirstHit;
+        const bool bCheckTrail = A == TEXT("Attack04") && !bSawSwordTrail;
+        if (bCheckFirstHit || bCheckTrail)
+        {
+            TInlineComponentArray<UProceduralMeshComponent*> Parts(PC->GetPawn());
+            for (UProceduralMeshComponent* Part : Parts)
+            {
+                const FProcMeshSection* Section = Part->GetProcMeshSection(0);
+                if (!Part->IsVisible() || !Section || !Section->bSectionVisible || Section->ProcIndexBuffer.IsEmpty())
+                {
+                    continue;
+                }
+                if (bCheckFirstHit)
+                {
+                    bSawFirstHit = true;
+                    break;
+                }
+                const UMaterialInterface* Material = Part->GetMaterial(0);
+                if (Material && Material->GetFName() == TEXT("M_Trail02"))
+                {
+                    bSawSwordTrail = true;
+                    break;
+                }
+            }
+        }
         if(Stage==0&&A==TEXT("Attack04"))
         {
             Stage=1;Since=T;UE_LOG(LogTemp,Display,TEXT("PGR_EXTRA_ACTION Sword04 at %.3f"),T);
@@ -192,6 +220,8 @@ bool FExtraVfxPlaytest::RunTest(const FString& Parameters)
         }
         if(Stage==5&&T-Since>1.35)
         {
+            TestTrue(TEXT("First basic shows its replacement effect"), bSawFirstHit);
+            TestTrue(TEXT("Fourth basic shows the sword trail mesh"), bSawSwordTrail);
             UE_LOG(LogTemp,Display,TEXT("PGR_EXTRA_OVERLAYS_DONE shots=%d"),Shots); return true;
         }
         return false;

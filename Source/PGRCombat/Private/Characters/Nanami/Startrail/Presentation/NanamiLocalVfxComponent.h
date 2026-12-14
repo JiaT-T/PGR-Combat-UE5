@@ -1,29 +1,36 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
+#include "Motion/CombatEffectNotifyOverride.h"
 #include "NanamiLocalVfxComponent.generated.h"
 
 class UAnimInstance;
-class UAnimMontage;
 class UAnimSequenceBase;
 class UProceduralMeshComponent;
 class USkeletalMeshComponent;
+class UCombatMotionComponent;
+struct FCombatMontagePlayback;
 
-UCLASS()
-class UNanamiLocalVfxComponent : public UActorComponent
+UCLASS(ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
+class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride
 {
     GENERATED_BODY()
 
 public:
-    // 只对本机剑盾预览挂点安装特效播放组件。
-    static void TrackMontage(USkeletalMeshComponent& Mesh, UAnimInstance& Anim, const UAnimMontage& Montage,
-        FName ActionId, int32 InstanceId, float SectionStart);
-    // 本地首段替换存在时抑制旧测试通知，其他场景保留旧行为。
-    static bool ReplacesFirstHit(const USkeletalMeshComponent* Mesh, const UAnimSequenceBase* Animation);
+    UNanamiLocalVfxComponent();
+    bool ReplacesEffectNotify(const USkeletalMeshComponent& Mesh, const UAnimSequenceBase& Animation,
+        const UAnimNotify& Notify) const override;
+
+protected:
+    void InitializeComponent() override;
+    void UninitializeComponent() override;
     // 按当前蒙太奇实例触发挂点，并推进已经生成的独立特效。
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+    void OnMontageStarted(const FCombatMontagePlayback& Playback);
+    TWeakObjectPtr<UCombatMotionComponent> Motion;
+
     struct FCue
     {
         FName Action;
@@ -54,7 +61,7 @@ private:
         int32 MontageId = INDEX_NONE;
     };
 
-    // 读取只存于本机的时间线；文件缺失时保持原工程行为。
+    // 首次播放匹配的蒙太奇时读取七实的特效时间线。
     bool ReadCues();
     // 读取几何快照并缓存帧索引。
     const FClip* GetClip(const FString& ClipName);
