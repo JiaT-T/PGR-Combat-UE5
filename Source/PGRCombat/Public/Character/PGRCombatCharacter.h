@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Combat/CombatTypes.h"
 #include "GameFramework/Character.h"
 #include "PGRCombatCharacter.generated.h"
 
@@ -9,7 +10,6 @@ class UCombatMotionComponent;
 class UInputAction;
 class UInputMappingContext;
 class UEnhancedInputLocalPlayerSubsystem;
-enum class ECombatActionEvent : uint8;
 struct FInputActionValue;
 
 UCLASS()
@@ -43,24 +43,13 @@ private:
     // 把方向轴投到当前镜头所在的水平面，移动和方向闪共用。
     FVector GetWorldMoveDirection(FVector2D Axis) const;
     // 读取按下当帧的方向轴，静止后闪不受攻击根位移影响。
-    void OnDodgePressed();
+    FVector GetDodgeInputDirection() const;
     // 让方向闪从起手就沿输入位移，角色按移动组件的角速度逐帧转身。
     FTransform OrientDodgeRootMotion(const FTransform& WorldMotion, UCharacterMovementComponent* Movement, float DeltaSeconds);
     // 让成功起播的动作接管移动和朝向，动作结算后恢复移动转向。
     UFUNCTION()
     void OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event);
-    // 处理普攻按键起手。
-    void OnBasicAttackPressed();
-    // 点按必杀时只提交一次，由七实规则按当前武器选招。
-    void OnUltimatePressed();
-    // 处理已经触发的普攻输入结束。
-    void OnBasicAttackReleased();
-    // 处理触发条件尚未满足就结束的普攻输入。
-    void OnBasicAttackCanceled();
-    // 提交一次红球按下指令。
-    void OnRedOrbPressed();
-    // 提交一次蓝球按下输入。
-    void OnBlueOrbPressed();
+    void OnCombatInput(ECombatCommand Command, ECombatInputPhase Phase);
 
     UPROPERTY(VisibleAnywhere, Category = "Combat")
     TObjectPtr<UCombatComponent> Combat;
@@ -91,6 +80,10 @@ private:
 
     UPROPERTY(EditDefaultsOnly, Category = "Combat|Input")
     TObjectPtr<UInputAction> DodgeAction;
+
+    // 需要区分按下、松开、取消的指令，其余指令只在按下时触发。
+    UPROPERTY(EditDefaultsOnly, Category = "Combat|Input")
+    TSet<ECombatCommand> CommandsWithRelease = { ECombatCommand::BasicAttack };
 
     UPROPERTY(EditDefaultsOnly, Category = "Combat|Presentation")
     TObjectPtr<USkeletalMesh> FighterMesh;

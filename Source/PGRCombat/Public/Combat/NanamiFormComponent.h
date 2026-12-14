@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Combat/CombatTypes.h"
+#include "Combat/CombatInputHandler.h"
 #include "Components/ActorComponent.h"
 #include "UObject/SoftObjectPtr.h"
 #include "NanamiFormComponent.generated.h"
@@ -19,13 +19,16 @@ enum class ENanamiWeaponForm : uint8
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FNanamiFormChanged, ENanamiWeaponForm, Form);
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent))
-class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent
+class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent, public ICombatInputHandler
 {
     GENERATED_BODY()
 
 public:
     // 只在焚冲攻击段启用逐帧星芒消耗。
     UNanamiFormComponent();
+
+    bool HandleCombatInput(ECombatCommand Command, ECombatInputPhase Phase, const FVector& WorldDirection) override;
+    void CancelPendingCombatInput() override { CancelYellow(); }
 
     // 读取当前已经生效的武器形态。
     UFUNCTION(BlueprintPure, Category = "Form")

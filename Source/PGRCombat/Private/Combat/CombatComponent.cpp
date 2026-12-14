@@ -52,6 +52,13 @@ void UCombatComponent::BeginPlay()
     Super::BeginPlay();
     bEndingPlay = false;
     Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
+    ScriptHost = UGameInstance::GetSubsystem<UCombatScriptSubsystem>(GetWorld()->GetGameInstance());
+    if (!ScriptHost || !ScriptHost->HasRuleSet(RuleSetId))
+    {
+        UE_LOG(LogPGRCombat, Warning, TEXT("%s has no registered combat rule set '%s'"),
+            *GetNameSafe(GetOwner()), *RuleSetId.ToString());
+        ScriptHost = nullptr;
+    }
     SetLife(GetMaxLife());
     GetOwner()->OnTakeAnyDamage.AddUniqueDynamic(this, &ThisClass::OnOwnerDamaged);
     if (APawn* Pawn = Cast<APawn>(GetOwner()))
@@ -73,7 +80,14 @@ void UCombatComponent::EndPlay(const EEndPlayReason::Type Reason)
     }
     ResetBasicPress();
     InterruptActiveAction();
+    ScriptHost = nullptr;
     Super::EndPlay(Reason);
+}
+
+void UCombatComponent::CancelPlayerInput()
+{
+    ClearBufferedInput();
+    ResetBasicPress();
 }
 
 // 按脚本选招，同类动作检查接续窗口，跨指令输入交给打断规则。
@@ -83,9 +97,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     {
         OnDodgeInputPressed.Broadcast();
     }
-    UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    UCombatScriptSubsystem* Scripts = Game ? Game->GetSubsystem<UCombatScriptSubsystem>() : nullptr;
-    if (bEndingPlay || !Scripts || !Motion)
+    if (bEndingPlay || !ScriptHost || !Motion)
     {
         return ECombatInputResult::Rejected;
     }
@@ -105,7 +117,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     if (Command == ECombatCommand::Ultimate)
     {
         return Phase == ECombatInputPhase::Pressed
-            ? SubmitUltimate(Scripts->ResolveAction(this, Command, Phase)) : ECombatInputResult::Ignored;
+            ? SubmitUltimate(ScriptHost->ResolveAction(this, Command, Phase)) : ECombatInputResult::Ignored;
     }
     // 已在窗口接收的必杀优先于后到的普攻与技能球。
     if (BufferedCommand == ECombatCommand::Ultimate && !BufferedActionId.IsNone())
@@ -119,7 +131,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
             return ECombatInputResult::Ignored;
         }
         const FVector Direction = WorldDirection.GetSafeNormal2D();
-        return SubmitDodge(Scripts->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()), Direction);
+        return SubmitDodge(ScriptHost->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()), Direction);
     }
     const bool bLocked = IsActionLocked();
     const bool bBasicTap = Command == ECombatCommand::BasicAttack
@@ -142,12 +154,12 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
         }
         const bool bUltimateRecovery = ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::Ultimate;
         if (Phase == ECombatInputPhase::Pressed && !bUltimateRecovery
-            && (bLocked || !Scripts->ResolveAction(this, Command, ECombatInputPhase::Held).IsNone()))
+            && (bLocked || !ScriptHost->ResolveAction(this, Command, ECombatInputPhase::Held).IsNone()))
         {
-            return BeginBasicPress(Scripts->ResolveAction(this, Command, Phase));
+            return BeginBasicPress(ScriptHost->ResolveAction(this, Command, Phase));
         }
     }
-    const FName ActionId = Scripts->ResolveAction(this, Command, Phase);
+    const FName ActionId = ScriptHost->ResolveAction(this, Command, Phase);
     if (ActionId.IsNone())
     {
         return ECombatInputResult::Ignored;
@@ -165,11 +177,8 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
             // 普攻窗口未到时等待开窗；已过窗或处于其他技能时，等待该实例完整结束。
             return BufferInput(Command, Phase, ActionId, ActiveCommand == Command && Motion->IsBeforeChainWindow());
         }
-        // 黄球在松手或长按成立时才选出动作，两者都按一次发动意图处理。
-        const bool bYellowActivation = Command == ECombatCommand::YellowOrb
-            && (Phase == ECombatInputPhase::Held || Phase == ECombatInputPhase::Released);
-        const bool bActivation = Phase == ECombatInputPhase::Pressed || bYellowActivation || bHeavy;
-        if (bActivation && ActiveCommand == ECombatCommand::BasicAttack && Command != ActiveCommand)
+        // 角色规则已确认这个按键阶段应当发动动作，战斗层只检查当前动作的窗口。
+        if (ActiveCommand == ECombatCommand::BasicAttack && Command != ActiveCommand)
         {
             return TryInterruptBasicAttack(Command, ActionId);
         }
@@ -177,7 +186,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
             || (IsSignalOrb(Command) && IsSignalOrb(ActiveCommand));
         const ECombatChainWindow Window = bBasicFollowUp ? Motion->GetBasicFollowUpWindow()
             : Motion->GetChainWindow(IsYellowTap(Command, Phase));
-        if (!bActivation || !bCanChain || Window == ECombatChainWindow::Closed)
+        if (!bCanChain || Window == ECombatChainWindow::Closed)
         {
             NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
             return ECombatInputResult::Rejected;
@@ -323,9 +332,7 @@ bool UCombatComponent::CanStartUltimate()
     {
         return false;
     }
-    UGameInstance* Game = GetWorld()->GetGameInstance();
-    UCombatScriptSubsystem* Scripts = Game ? Game->GetSubsystem<UCombatScriptSubsystem>() : nullptr;
-    const FName ActionId = Scripts ? Scripts->ResolveAction(this, ECombatCommand::Ultimate, ECombatInputPhase::Pressed) : NAME_None;
+    const FName ActionId = ScriptHost ? ScriptHost->ResolveAction(this, ECombatCommand::Ultimate, ECombatInputPhase::Pressed) : NAME_None;
     return !ActionId.IsNone() && Motion->CanPlayAction(ActionId, ECombatCommand::Ultimate);
 }
 
@@ -615,9 +622,7 @@ bool UCombatComponent::ConsumeBufferedInput(ECombatActionEvent PreviousEvent)
     const ECombatInputPhase Phase = BufferedPhase;
     const FVector Direction = BufferedDirection;
     ClearBufferedInput();
-    UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    UCombatScriptSubsystem* Scripts = Game ? Game->GetSubsystem<UCombatScriptSubsystem>() : nullptr;
-    const FName CurrentAction = Scripts ? Scripts->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()) : NAME_None;
+    const FName CurrentAction = ScriptHost ? ScriptHost->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()) : NAME_None;
     // 必杀缓存的是按键；焚冲分离或切形之后，以真正起播时的武器选择分支。
     if (CurrentAction.IsNone() || (Command != ECombatCommand::Ultimate && CurrentAction != ActionId))
     {
@@ -717,4 +722,9 @@ void UCombatComponent::NotifyAction(FName ActionId, int64 InstanceId, ECombatAct
     UE_LOG(LogPGRCombat, Display, TEXT("Combat action %s Action=%s Instance=%lld"),
            *UEnum::GetValueAsString(Event), *ActionId.ToString(), InstanceId);
     OnActionChanged.Broadcast(ActionId, InstanceId, Event);
+    // 监听者可能同步打断或替换本招。只为仍有效的起播实例提交角色规则。
+    if (Event == ECombatActionEvent::Started && ActiveInstanceId == InstanceId && ScriptHost)
+    {
+        ScriptHost->ActionStarted.ExecuteIfBound(this, ActionId, InstanceId);
+    }
 }
