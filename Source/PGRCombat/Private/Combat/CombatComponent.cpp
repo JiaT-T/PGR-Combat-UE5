@@ -1,4 +1,5 @@
 #include "Combat/CombatComponent.h"
+#include "NanamiActionAudio.h"
 #include "Combat/NanamiFormComponent.h"
 
 #include "Engine/GameInstance.h"
@@ -567,6 +568,7 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
         {
             CommitDodgeDisplaySpend();
         }
+        NanamiActionAudio::OnStarted(*GetOwner(), ActionId, InstanceId);
         NotifyAction(ActionId, InstanceId, ECombatActionEvent::Started);
     }
     return ECombatInputResult::Started;
