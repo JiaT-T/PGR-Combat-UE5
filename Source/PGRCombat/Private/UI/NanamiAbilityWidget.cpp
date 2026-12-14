@@ -721,7 +721,7 @@ void UNanamiAbilityWidget::RefreshResources()
     const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     const int32 Committed = Form ? Form->GetOverload() : 0;
     if (Committed == 0 && LastOverloadValue > 0 && UltimateSource.IsValid() &&
-        UltimateSource->GetActiveActionId() == TEXT("Attack99"))
+        UltimateSource->GetActiveActionId() == TEXT("Attack42"))
     {
         OverloadCountdownFrom = LastOverloadValue;
         bOverloadCountdownWasCharged = bLastOverloadCharged;

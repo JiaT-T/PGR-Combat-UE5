@@ -20,7 +20,7 @@ namespace
     constexpr float MaxStarlight = 100.f;
     constexpr int32 MaxOverload = 300;
     constexpr int32 HeavyThreshold = 100;
-    const FName AxeHeavy(TEXT("Attack99"));
+    const FName AxeHeavy(TEXT("Attack42"));
     const FName AxeSteps[] = {TEXT("Attack61"), TEXT("Attack62"), TEXT("Attack63"), TEXT("Attack64")};
     constexpr int32 AxeStarCosts[] = {10, 25, 30, 35};
     constexpr int32 AxeOverloadGains[] = {30, 75, 90, 105};
@@ -136,6 +136,14 @@ bool UNanamiFormComponent::CanStartAxeHeavy() const
         && (Starlight >= HeavyThreshold || Overload >= HeavyThreshold);
 }
 
+bool UNanamiFormComponent::IsEnhancedAxeAction(int64 InstanceId) const
+{
+#if !UE_BUILD_SHIPPING
+    if (InstanceId != 0 && InstanceId == StudyAxeInstance) return bStudyAxeQualified;
+#endif
+    return InstanceId != 0 && InstanceId == EnhancedAxeInstanceId;
+}
+
 void UNanamiFormComponent::SettleAxeAction(FName ActionId)
 {
     if (WeaponForm != ENanamiWeaponForm::ShieldAxe)
@@ -157,6 +165,7 @@ void UNanamiFormComponent::SettleAxeAction(FName ActionId)
     {
         if (ActionId == AxeSteps[Index] && Starlight >= AxeStarCosts[Index])
         {
+            EnhancedAxeInstanceId = LastStartedInstanceId;
             const int32 NewOverload = Overload + AxeOverloadGains[Index];
             SetResources(Starlight - AxeStarCosts[Index], NewOverload, bOverloadCharged || NewOverload >= HeavyThreshold);
             if (Combat) Combat->AddUltimateSP(AxeEnergyGains[Index]);

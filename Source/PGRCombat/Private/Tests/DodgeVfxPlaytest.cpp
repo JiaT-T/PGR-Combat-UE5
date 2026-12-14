@@ -5,6 +5,8 @@
 #include "Combat/NanamiFormComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "ProceduralMeshComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -32,7 +34,8 @@ bool FDodgeVfxPlaytest::RunTest(const FString&)
     FParse::Value(FCommandLine::Get(), TEXT("DodgeMovie="), Folder);
     if (!Folder.IsEmpty()) IFileManager::Get().MakeDirectory(*Folder, true);
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,PC,Pawn,Combat,Form,Folder,
-        Start=-1., Due=-1., Pressed=-1., Phase=0, Shots=0, bSeen=false, bYellow=false, LastShot=-1.]() mutable
+        Start=-1., Due=-1., Pressed=-1., Phase=0, Shots=0, bSeen=false, bYellow=false, LastShot=-1.,
+        LocalStart=TOptional<FVector>(), bMoved=false, bWrongClip=false, bRepeated=false]() mutable
     {
         const double Now = Pawn->GetWorld()->GetTimeSeconds();
         auto Key = [PC](FKey K,bool Down) { PC->InputKey(FInputKeyEventArgs::CreateSimulated(K,Down?IE_Pressed:IE_Released,Down?1.f:0.f)); };
@@ -76,9 +79,32 @@ bool FDodgeVfxPlaytest::RunTest(const FString&)
                 UE_LOG(LogTemp,Display,TEXT("PGR_DODGE_TEST phase=%d action=%s shot=%d"),Phase,*Expected.ToString(),Shots);
                 bSeen=true;
             }
+            if (bSeen && Combat->GetActiveActionId()==Expected)
+            {
+                // Both forms use Move01 for travel and Move02 for an unbound backstep.
+                TInlineComponentArray<UProceduralMeshComponent*> Parts(Pawn);
+                for (auto* Part : Parts)
+                {
+                    const auto* MID = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0));
+                    if (!MID || !MID->Parent || !Part->IsVisible() || !Part->GetProcMeshSection(0)) continue;
+                    const FName Name = MID->Parent->GetFName();
+                    if (Name != TEXT("MI_Move1_L01_Chong") && Name != TEXT("MI_Move2_L01_Chong")) continue;
+                    bWrongClip |= (Name == TEXT("MI_Move1_L01_Chong")) != bTravel;
+                    if (!LocalStart.IsSet()) LocalStart = Part->GetComponentLocation();
+                    else
+                    {
+                        bRepeated = true;
+                        bMoved |= !LocalStart.GetValue().Equals(Part->GetComponentLocation());
+                    }
+                }
+            }
             if (bTravel && Now-Pressed>.08) Key(EKeys::D,false);
             if (bSeen && Combat->GetActiveActionId().IsNone())
             {
+                TestTrue(TEXT("Dodge displays the correct local ring"), bRepeated && !bWrongClip);
+                TestEqual(TEXT("Only directional dodge carries the local ring"), bMoved, bTravel);
+                LocalStart.Reset();
+                bMoved = bWrongClip = bRepeated = false;
                 ++Phase; Pressed=-1.; Due=Now+.35; bSeen=false;
                 if(Phase==4) return true;
             }

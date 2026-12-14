@@ -40,7 +40,7 @@ namespace NanamiTrainingGM
             {TEXT("YellowSwordToAxe"), TEXT("黄球 · 切换盾斧"), YellowOrb, EForm::Sword},
             {TEXT("YellowAxeToSword"), TEXT("黄球 · 切换剑盾"), YellowOrb, EForm::Axe},
             {TEXT("YellowHold"), TEXT("黄球 · 焚冲"), YellowOrb, EForm::Sword},
-            {TEXT("Attack99"), TEXT("盾斧重击"), BasicAttack, EForm::Axe},
+            {TEXT("Attack42"), TEXT("盾斧重击"), BasicAttack, EForm::Axe},
             {TEXT("DodgeBack"), TEXT("后闪"), Dodge, EForm::Both},
             {TEXT("DodgeTravel"), TEXT("前闪"), Dodge, EForm::Both},
             {TEXT("Attack51"), TEXT("剑盾必杀"), Ultimate, EForm::Sword},

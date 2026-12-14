@@ -13,6 +13,7 @@ class UProceduralMeshComponent;
 class USkeletalMeshComponent;
 class UCombatMotionComponent;
 struct FCombatMontagePlayback;
+struct FNanamiWeaponThunder;
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
 class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride, public ITrainingCameraCurveProvider
@@ -22,6 +23,7 @@ class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNot
 public:
     UNanamiLocalVfxComponent();
     FString GetTrainingCameraCurveFile(FName Action) const override;
+    TOptional<FSphere> GetTrainingCameraEffectBounds() const override;
     bool ReplacesEffectNotify(const USkeletalMeshComponent& Mesh, const UAnimSequenceBase& Animation,
         const UAnimNotify& Notify) const override;
 
@@ -39,7 +41,22 @@ private:
     TSoftObjectPtr<UMaterialInterface> SwordTrailMaterial;
 
     UPROPERTY(Config)
-    FFilePath Attack99CameraFile;
+    FFilePath Attack42CameraFile;
+
+    // Training preset only. The project has no progression system for passive 1608040.
+    UPROPERTY(Config)
+    bool bTrainingYellowLeap = false;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> Sword04FlashMaterial;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> WeaponThunderMaterial;
+
+#if WITH_EDITORONLY_DATA
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMaterialInterface>> PreviewMaterials;
+#endif
 
     TMap<FString, int32> SourceQueues;
     FString DataPath(const FString& Filename) const;
@@ -55,6 +72,8 @@ private:
         FVector Offset = FVector::ZeroVector;
         float Scale = 1;
         bool bActionBound = false;
+        bool bRequiresEnhancedAxe = false;
+        float EndSeconds = 0;
     };
 
     struct FClip
@@ -70,6 +89,7 @@ private:
         FCue Cue;
         TArray<TWeakObjectPtr<UProceduralMeshComponent>> Layers;
         TArray<bool> Planted;
+        TSharedPtr<FNanamiWeaponThunder> Thunder;
         FTransform Origin = FTransform::Identity;
         double Age = 0;
         int32 LastFrame = INDEX_NONE;
@@ -84,6 +104,8 @@ private:
     void StartCue(const FCue& Cue, int32 MontageId, double Overshoot);
     // 根据挂点方式计算本次特效的局部到世界变换。
     FTransform GetOrigin(const FCue& Cue) const;
+    void UpdateAxe42(FPlayback& Fx, float DeltaSeconds) const;
+    void UpdateSword04Charge(FPlayback& Fx, double PreviousAge) const;
     // 刷新该次特效的可见网格，不参与角色的碰撞或根运动。
     void ApplyFrame(FPlayback& Effect, int32 Frame) const;
     // 回收本次播放创建的渲染组件。
