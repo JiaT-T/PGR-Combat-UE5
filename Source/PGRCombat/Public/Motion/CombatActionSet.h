@@ -5,6 +5,15 @@
 
 class UCombatMontageAbility;
 
+USTRUCT(BlueprintType)
+struct PGRCOMBAT_API FCombatFormActionOverrides
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, Category = "Actions")
+    TMap<FName, TSubclassOf<UCombatMontageAbility>> Abilities;
+};
+
 UCLASS(BlueprintType)
 class PGRCOMBAT_API UCombatActionSet : public UDataAsset
 {
@@ -15,7 +24,10 @@ public:
     UPROPERTY(EditAnywhere, Category = "Actions")
     TMap<FName, TSubclassOf<UCombatMontageAbility>> Abilities;
 
-    // 盾斧独有的表现沿用同一个动作标识，但可以使用与原 Montage 长度匹配的独立窗口。
+    // 每个形态只填写需要替换的动作，键与本角色形态组件返回的名称一致。
     UPROPERTY(EditAnywhere, Category = "Actions")
-    TMap<FName, TSubclassOf<UCombatMontageAbility>> ShieldAxeAbilities;
+    TMap<FName, FCombatFormActionOverrides> FormOverrides;
+
+    UFUNCTION(BlueprintPure, Category = "Actions")
+    TSubclassOf<UCombatMontageAbility> FindAbilityClass(FName ActionId, FName FormKey) const;
 };

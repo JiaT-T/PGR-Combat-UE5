@@ -15,6 +15,8 @@
 namespace
 {
     constexpr float RequiredStarlight = 50.f;
+    const FName SwordShieldForm(TEXT("SwordShield"));
+    const FName ShieldAxeForm(TEXT("ShieldAxe"));
     constexpr float MaxStarlight = 100.f;
     constexpr int32 MaxOverload = 300;
     constexpr int32 HeavyThreshold = 100;
@@ -34,6 +36,11 @@ UNanamiFormComponent::UNanamiFormComponent()
 {
     PrimaryComponentTick.bCanEverTick = true;
     PrimaryComponentTick.bStartWithTickEnabled = false;
+}
+
+FName UNanamiFormComponent::GetCombatFormKey_Implementation() const
+{
+    return WeaponForm == ENanamiWeaponForm::ShieldAxe ? ShieldAxeForm : SwordShieldForm;
 }
 
 // 初始化角色资源，监听经播放组件确认过的动作实例。
