@@ -260,9 +260,14 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
 bool UNanamiLocalVfxComponent::ReplacesEffectNotify(const USkeletalMeshComponent& Mesh,
     const UAnimSequenceBase& Animation, const UAnimNotify& Notify) const
 {
-    return Mesh.GetOwner() == GetOwner() && Animation.GetFName() == FName(TEXT("AM_EquippedAttack01")) &&
+    // The cue table stays cached between attacks. Only the live replacement owns this notify.
+    auto* Anim = PlannedAnim.Get();
+    const auto* Instance = Anim ? Anim->GetMontageInstanceForID(PlannedMontageId) : nullptr;
+    return CharacterMesh.Get() == &Mesh && Anim == Mesh.GetAnimInstance() &&
+        Instance && Instance->IsActive() && Instance->Montage.Get() == &Animation &&
+        Animation.GetFName() == FName(TEXT("AM_EquippedAttack01")) &&
         Notify.IsA<UPGRAnimNotify_WorldNiagaraOnce>() &&
-        Cues.ContainsByPredicate([](const FCue& Cue) { return Cue.Clip == TEXT("Attack01"); }) &&
+        Cues.ContainsByPredicate([](const FCue& Cue) { return Cue.Action == TEXT("Attack01") && Cue.Clip == TEXT("Attack01"); }) &&
         FPaths::FileExists(DataPath(TEXT("Attack01.pgrfx")));
 }
 
