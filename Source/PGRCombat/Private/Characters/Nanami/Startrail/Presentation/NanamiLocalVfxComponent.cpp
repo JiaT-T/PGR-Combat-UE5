@@ -1,8 +1,10 @@
 #include "NanamiLocalVfxComponent.h"
+#include "NanamiWeaponThunder.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Motion/PGRAnimNotify_WorldNiagaraOnce.h"
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -27,6 +29,22 @@ DEFINE_LOG_CATEGORY_STATIC(LogNanamiLocalVfx, Log, All);
 namespace
 {
     const FName WeaponAnchor(TEXT("Bip001Prop2"));
+    const FName SwordAnchor(TEXT("Bip001Prop1"));
+    constexpr TCHAR Sword04Charge[] = TEXT("Attack04_Charge");
+    // Atk04Xuli/gua/HeibaishanA: one burst, startDelay 0.30 s, local Z 0.332 m.
+    constexpr double Sword04BurstDelay = 0.30;
+    constexpr double Sword04FlashOffsetCm = 0.332 * 100.0;
+    // Skill 130846 (Attack42) binds Atk42Fuzi to this socket. The legacy
+    // Attack99_* asset names in the cue table still hold the original Atk42 meshes.
+    constexpr TCHAR Axe42Fuzi[] = TEXT("Attack99_Axe");
+    constexpr TCHAR AxeWeapon[] = TEXT("AttackAxe_Weapon01");
+    constexpr TCHAR YellowExit[] = TEXT("Attack48_Boom");
+    const FVector Axe42Pivot(-107.1, 0., 0.); // Atk42Fuzi/DG01
+
+    bool IsWeaponCase(const FString& Anchor)
+    {
+        return Anchor == TEXT("WeaponCase1") || Anchor == TEXT("WeaponCase2") || Anchor == TEXT("WeaponCase3");
+    }
     const FName PelvisAnchor(TEXT("Bip001Pelvis"));
 
     bool UsesOvernightOriginalGlow()
@@ -169,10 +187,10 @@ FString UNanamiLocalVfxComponent::DataPath(const FString& Filename) const
 
 FString UNanamiLocalVfxComponent::GetTrainingCameraCurveFile(FName Action) const
 {
-    if (Action == TEXT("Attack99")) return Attack99CameraFile.FilePath;
+    if (Action == TEXT("Attack42")) return Attack42CameraFile.FilePath;
     if (Action != TEXT("Attack51") && Action != TEXT("Attack52")) return {};
     const FString Name = Action.ToString() + TEXT(".csv");
-    const FString Path = FPaths::Combine(FPaths::GetPath(Attack99CameraFile.FilePath), Name);
+    const FString Path = FPaths::Combine(FPaths::GetPath(Attack42CameraFile.FilePath), Name);
 #if WITH_EDITOR
     // Local ultimate captures predate the role directory and are not part of the repository.
     const FString Legacy = FPaths::Combine(TEXT("Camera/Nanami"), Name);
@@ -180,6 +198,25 @@ FString UNanamiLocalVfxComponent::GetTrainingCameraCurveFile(FName Action) const
         return Legacy;
 #endif
     return Path;
+}
+
+TOptional<FSphere> UNanamiLocalVfxComponent::GetTrainingCameraEffectBounds() const
+{
+    for (const FPlayback& Fx : Active)
+    {
+        if (Fx.Cue.Clip != Axe42Fuzi) continue;
+        const int32 Index = Fx.Clip->Layers.IndexOfByKey(TEXT("A105_L06_SawB"));
+        auto* Part = Fx.Layers.IsValidIndex(Index) ? Fx.Layers[Index].Get() : nullptr;
+        const auto* Section = Part && Part->IsVisible() ? Part->GetProcMeshSection(0) : nullptr;
+        if (!Section || Section->ProcVertexBuffer.IsEmpty()) continue;
+        double RadiusSq = 0.0;
+        for (const FProcMeshVertex& Vertex : Section->ProcVertexBuffer)
+        {
+            RadiusSq = FMath::Max(RadiusSq, FVector::DistSquared(Vertex.Position, Axe42Pivot));
+        }
+        return FSphere(Part->GetComponentTransform().TransformPosition(Axe42Pivot), FMath::Sqrt(RadiusSq));
+    }
+    return {};
 }
 
 void UNanamiLocalVfxComponent::InitializeComponent()
@@ -192,6 +229,34 @@ void UNanamiLocalVfxComponent::InitializeComponent()
         if (Motion.IsValid())
         {
             Motion->OnMontageStarted.AddUObject(this, &ThisClass::OnMontageStarted);
+            // Both pulses can end before an on-demand shader compilation finishes.
+            const FString Root = VfxRoot.Path / TEXT("Attack04_Charge/Native");
+            Sword04FlashMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Flash.M_Sword04Flash")));
+            WeaponThunderMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Thunder.M_Sword04Thunder")));
+#if WITH_EDITOR
+            for (auto* Material : {Sword04FlashMaterial.Get(), WeaponThunderMaterial.Get()})
+            {
+                if (Material) Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
+            }
+            // In uncooked -game sessions the whole swing can finish before its first shader map arrives.
+            if (FApp::CanEverRender())
+            {
+                for (const TCHAR* Name : {Axe42Fuzi, YellowExit})
+                {
+                    const FClip* Clip = GetClip(Name);
+                    if (!Clip) continue;
+                    for (const FString& Layer : Clip->Layers)
+                    {
+                        const FString Path = FString::Printf(TEXT("%s/%s/Native/MI_%s.MI_%s"), *VfxRoot.Path, Name, *Layer, *Layer);
+                        if (auto* Material = LoadObject<UMaterialInterface>(nullptr, *Path))
+                        {
+                            PreviewMaterials.Add(Material);
+                            Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
+                        }
+                    }
+                }
+            }
+#endif
         }
     }
 }
@@ -218,6 +283,9 @@ void UNanamiLocalVfxComponent::UninitializeComponent()
     Pending.Reset();
     Cues.Reset();
     Clips.Reset();
+#if WITH_EDITOR
+    PreviewMaterials.Reset();
+#endif
     PlannedAnim.Reset();
     PlannedMontageId = INDEX_NONE;
     Super::UninitializeComponent();
@@ -311,16 +379,25 @@ bool UNanamiLocalVfxComponent::ReadCues()
             CueFile = Candidate;
     }
     SourceQueues.Reset();
-    if (bSolids && FStringView(CueFile).StartsWith(TEXT("s03-full-cues")))
+    const auto LoadSortOrder = [this](const TCHAR* Filename, int32 Base)
     {
         TArray<FString> SortRows;
-        FFileHelper::LoadFileToStringArray(SortRows, *DataPath(TEXT("s03-source-sort.csv")));
+        FFileHelper::LoadFileToStringArray(SortRows, *DataPath(Filename));
         for (const FString& Row : SortRows)
         {
             FString Key, Value;
             if (Row.Split(TEXT("|"), &Key, &Value, ESearchCase::CaseSensitive, ESearchDir::FromEnd))
-                SourceQueues.Add(Key, FCString::Atoi(*Value));
+            {
+                SourceQueues.Add(Key, FCString::Atoi(*Value) - Base);
+            }
         }
+    };
+    // Compact ranks from the source pass (opaque before transparent),
+    // sortingOrder and renderQueue. Both halves of Atk42Dilie share one order.
+    LoadSortOrder(TEXT("impact-sort.csv"), 0);
+    if (bSolids && FStringView(CueFile).StartsWith(TEXT("s03-full-cues")))
+    {
+        LoadSortOrder(TEXT("s03-source-sort.csv"), 3000);
     }
     if (!FFileHelper::LoadFileToStringArray(Lines, *DataPath(CueFile)))
     {
@@ -330,7 +407,11 @@ bool UNanamiLocalVfxComponent::ReadCues()
     {
         TArray<FString> Parts;
         Line.ParseIntoArray(Parts, TEXT(","), false);
-        if (Parts.Num() != 9 || !Parts[1].StartsWith(TEXT("Attack")) || !FPaths::IsRelative(Parts[1]) || Parts[1].Contains(TEXT("/")) || Parts[1].Contains(TEXT("\\")) || Parts[1].Contains(TEXT(".")) || !Parts[2].IsNumeric())
+        // Optional end time is relative to the montage section (e.g. RemoveSkillBuff 13085314).
+        const bool bHasEnd = Parts.Num() == 10 && Parts[8] == TEXT("Action") && Parts[9].IsNumeric();
+        if ((Parts.Num() != 9 && !bHasEnd) || !Parts[1].StartsWith(TEXT("Attack")) ||
+            !FPaths::IsRelative(Parts[1]) || Parts[1].Contains(TEXT("/")) || Parts[1].Contains(TEXT("\\")) ||
+            Parts[1].Contains(TEXT(".")) || !Parts[2].IsNumeric())
         {
             continue;
         }
@@ -339,9 +420,23 @@ bool UNanamiLocalVfxComponent::ReadCues()
         Cue.Clip = Parts[1];
         Cue.Seconds = FMath::Max(0.f, FCString::Atof(*Parts[2]));
         Cue.Anchor = Parts[3];
+        // Older, locally installed third-hit tables also carry the old fourth-hit row.
+        if (Cue.Clip == Sword04Charge && Cue.Anchor == TEXT("Weapon"))
+        {
+            Cue.Anchor = TEXT("Prop1");
+        }
+        // Optional third-hit captures use old full cue tables. Classic slots 100043
+        // and 100044 select Move01 with direction and Move02 without direction.
+        if (Cue.Anchor == TEXT("DodgeGround") && (bSolids || FParse::Param(FCommandLine::Get(), TEXT("S03OriginalAnchors"))))
+        {
+            if (Cue.Action == TEXT("DodgeTravel") && Cue.Clip == TEXT("AttackDodgeMove2")) Cue.Clip = TEXT("AttackDodgeMove1");
+            if (Cue.Action == TEXT("DodgeBack") && Cue.Clip == TEXT("AttackDodgeMove1")) Cue.Clip = TEXT("AttackDodgeMove2");
+        }
         Cue.Offset = FVector(FCString::Atod(*Parts[4]), FCString::Atod(*Parts[5]), FCString::Atod(*Parts[6]));
         Cue.Scale = FMath::Clamp(FCString::Atof(*Parts[7]), 0.05f, 5.f);
         Cue.bActionBound = Parts[8] == TEXT("Action");
+        Cue.bRequiresEnhancedAxe = Parts[8] == TEXT("AxeExtra");
+        if (bHasEnd) Cue.EndSeconds = FCString::Atof(*Parts[9]);
     }
     return !Cues.IsEmpty();
 }
@@ -364,7 +459,10 @@ const UNanamiLocalVfxComponent::FClip* UNanamiLocalVfxComponent::GetClip(const F
     FMemoryReader Reader(Clip->Bytes);
     int32 Magic = 0, NumLayers = 0, NumFrames = 0;
     Reader << Magic << NumLayers << NumFrames;
-    if (Magic != 0x31584650 || NumLayers < 1 || NumLayers > 64 || NumFrames < 1 || NumFrames > 240)
+    // Atk52 的 Remaining 子树在第 308 帧才结束。原包中两种大招爆发的生命周期上限都是 7 秒。
+    const bool bUltimateBurst = ClipName == TEXT("Attack51_Burst") || ClipName == TEXT("Attack52_Impact");
+    const int32 MaxFrames = bUltimateBurst ? 7 * 60 : 240;
+    if (Magic != 0x31584650 || NumLayers < 1 || NumLayers > 64 || NumFrames < 1 || NumFrames > MaxFrames)
     {
         return nullptr;
     }
@@ -413,9 +511,9 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
     }
     FTransform Origin;
     FName AttachBone = NAME_None;
-    if (Cue.Anchor == TEXT("WeaponCase1") || Cue.Anchor == TEXT("WeaponCase2")) AttachBone=FName(*Cue.Anchor);
+    if (IsWeaponCase(Cue.Anchor)) AttachBone = FName(*Cue.Anchor);
     else if (Cue.Anchor == TEXT("Weapon")) AttachBone = WeaponAnchor;
-    else if (Cue.Anchor == TEXT("Prop1")) AttachBone = TEXT("Bip001Prop1");
+    else if (Cue.Anchor == TEXT("Prop1")) AttachBone = SwordAnchor;
     else if (Cue.Anchor == TEXT("Sword03Blade")) AttachBone = TEXT("Blade_WeaponBone1");
     else if (Cue.Anchor == TEXT("Sword03Shield")) AttachBone = TEXT("Aegis_WeaponCenter");
     else if (Cue.Anchor == TEXT("Weapon2")) AttachBone = TEXT("Aegis_WeaponBone2");
@@ -500,10 +598,19 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
 // 启动一份独立播放实例；新连段不会移动已脱手的残留特效。
 void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double Overshoot)
 {
-    if ((Cue.Anchor == TEXT("WeaponCase1") || Cue.Anchor == TEXT("WeaponCase2")) && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(FName(*Cue.Anchor)))) { UE_LOG(LogNanamiLocalVfx,Warning,TEXT("S03_NO_EXACT_ANCHOR %s %s"),*Cue.Clip,*Cue.Anchor); return; }
+    if (IsWeaponCase(Cue.Anchor) && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(FName(*Cue.Anchor))))
+    {
+        UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_NO_EXACT_ANCHOR %s: missing %s"), *Cue.Clip, *Cue.Anchor);
+        return;
+    }
     if (Cue.Anchor == TEXT("Weapon") && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(WeaponAnchor)))
     {
         UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_SKIP %s: missing Bip001Prop2"), *Cue.Clip);
+        return;
+    }
+    if (Cue.Clip == Sword04Charge && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(SwordAnchor)))
+    {
+        UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_SKIP %s: missing Bip001Prop1"), *Cue.Clip);
         return;
     }
     const FClip* Clip = GetClip(Cue.Clip);
@@ -519,14 +626,19 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     Effect.MontageId = MontageId;
     Effect.Origin = GetOrigin(Cue);
     Effect.Planted.Init(false, Clip->Layers.Num());
+    // Weapon01 shares nine source materials and their sort order with Atk42Fuzi.
+    const FString SourceClip = Cue.Clip == AxeWeapon ? FString(Axe42Fuzi) : Cue.Clip;
     int32 Loaded = 0;
     for (int32 I = 0; I < Clip->Layers.Num(); ++I)
     {
         const FString& Layer = Clip->Layers[I];
-        const FString Asset = FString::Printf(TEXT("MI_%s"), *Layer);
+        // The third-hit data reuses the line layers with a different material treatment.
+        const bool bFlash = Cue.Clip == Sword04Charge &&
+            (Layer == TEXT("A102_L02_Line") || Layer == TEXT("A102_L03_LineA"));
+        const FString Asset = bFlash ? FString(TEXT("M_Sword04Flash")) : FString::Printf(TEXT("MI_%s"), *Layer);
         const FString Scope = Cue.Clip==TEXT("Attack03_SourceShield")?TEXT("Attack22_Weapon"):Cue.Clip==TEXT("Attack03_SourceBlade")?TEXT("Attack03_Blade"):Cue.Clip==TEXT("Attack03_SourceAir")?TEXT("Attack03_Air"):Cue.Clip == TEXT("Attack03_SwordCharge")
             ? (Layer.StartsWith(TEXT("A102")) ? TEXT("Attack04_Charge") :
-                Layer.StartsWith(TEXT("A101")) ? TEXT("Attack03_Blade") : TEXT("Attack03_Air")) : Cue.Clip;
+                Layer.StartsWith(TEXT("A101")) ? TEXT("Attack03_Blade") : TEXT("Attack03_Air")) : SourceClip;
         const bool bOriginalBlade = UsesOvernightAttack02(Cue.Clip) && IsOvernightAttack02Layer(Layer);
         FString Path = bOriginalBlade
             ? FString::Printf(TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_%s.MI_FromOriginal_%s"), *Layer, *Layer)
@@ -537,7 +649,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
             Path = FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/Attack03_SourceHeld/Native/%s.%s"), *Asset, *Asset);
         }
 #endif
-        UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
+        UMaterialInterface* Material = bFlash ? Sword04FlashMaterial.Get() : LoadObject<UMaterialInterface>(nullptr, *Path);
         if (!Material)
         {
             UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_MISSING_MATERIAL %s"), *Path);
@@ -551,9 +663,9 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const bool bAxeEdge = Cue.Clip.EndsWith(TEXT("_Ex")) &&
             (Layer.EndsWith(TEXT("_Saw")) || Layer.EndsWith(TEXT("_SawA")));
         Part->SetTranslucentSortPriority(bAxeEdge ? 70 + I : I);
-        if(Cue.Action==TEXT("Attack03") && FParse::Param(FCommandLine::Get(),TEXT("S03OriginalSolids"))) {
-            if (const int32* Priority = SourceQueues.Find(Cue.Clip + TEXT("|") + Layer))
-                Part->SetTranslucentSortPriority(*Priority - 3000);
+        if (const int32* Priority = SourceQueues.Find(SourceClip + TEXT("|") + Layer))
+        {
+            Part->SetTranslucentSortPriority(*Priority);
         }
         if (Layer.EndsWith(TEXT("_Mask")) && !Layer.StartsWith(TEXT("L")) &&
             (Cue.Clip.EndsWith(TEXT("_ExImpact")) || Cue.Clip.StartsWith(TEXT("Attack43_")) || Cue.Clip.StartsWith(TEXT("Attack44_")) ||
@@ -571,6 +683,27 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         Part->RegisterComponent();
         Effect.Layers.Add(Part);
         ++Loaded;
+    }
+    if (Cue.Clip == Sword04Charge || Cue.Clip == Axe42Fuzi)
+    {
+        if (WeaponThunderMaterial)
+        {
+            auto* Arcs = NewObject<UProceduralMeshComponent>(GetOwner());
+            Arcs->SetMobility(EComponentMobility::Movable);
+            Arcs->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Arcs->SetCastShadow(false);
+            Arcs->SetWorldLocation(Effect.Origin.GetLocation());
+            Arcs->SetMaterial(0, WeaponThunderMaterial);
+            Arcs->SetVisibility(false);
+            GetOwner()->AddInstanceComponent(Arcs);
+            Arcs->RegisterComponent();
+            const auto Source = Cue.Clip == Axe42Fuzi ? FNanamiWeaponThunder::ESource::Axe42 : FNanamiWeaponThunder::ESource::Sword04;
+            Effect.Thunder = MakeShared<FNanamiWeaponThunder>(*Arcs, Source);
+        }
+        else
+        {
+            UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_MISSING_MATERIAL M_Sword04Thunder"));
+        }
     }
     UE_LOG(LogNanamiLocalVfx, Display, TEXT("PGR_VFX_CUE %s %s t=%.3f anchor=%s pos=%s layers=%d/%d"),
         *Cue.Action.ToString(), *Cue.Clip, Cue.Seconds, *Cue.Anchor, *Effect.Origin.GetLocation().ToCompactString(), Loaded, Clip->Layers.Num());
@@ -624,12 +757,14 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         }
         const bool bWorld = Effect.Cue.Anchor == TEXT("World") || Effect.Cue.Clip == TEXT("Attack31_Weapon") ||
             Effect.Cue.Clip == TEXT("Attack62_Impact") || Effect.Cue.Clip.EndsWith(TEXT("_ExImpact"));
-        if (Effect.Cue.Anchor == TEXT("DodgeGround") && Effect.MontageId == PlannedMontageId &&
+        // Only Move01 binds its launcher. Chong and Thunder02 are its local systems.
+        if (Effect.Cue.Clip == TEXT("AttackDodgeMove1") && Effect.MontageId == PlannedMontageId &&
             (Layer.EndsWith(TEXT("_Chong")) || Layer.EndsWith(TEXT("_Thunder02"))))
         {
             Part->SetWorldTransform(GetOrigin(Effect.Cue));
         }
-        if (Effect.Cue.bActionBound && !bWorld && Layer.StartsWith(TEXT("A1")) && Effect.MontageId == PlannedMontageId)
+        if (Effect.Cue.bActionBound && !bWorld && Layer.StartsWith(TEXT("A1")) &&
+            Effect.Cue.Clip != Sword04Charge && Effect.Cue.Clip != Axe42Fuzi && Effect.MontageId == PlannedMontageId)
         {
             Part->SetWorldTransform(GetOrigin(Effect.Cue));
         }
@@ -670,6 +805,25 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         {
             Part->SetVisibility(false);
             continue;
+        }
+        const bool bAxeFlash = Effect.Cue.Clip == TEXT("Attack99_Dilie") &&
+            (Layer == TEXT("A106_L10_a") || Layer == TEXT("A106_L11_b"));
+        const bool bExitFlash = Effect.Cue.Clip == YellowExit &&
+            (Layer == TEXT("A112_L02_Baodian01") || Layer == TEXT("A112_L03_Baodian02") || Layer == TEXT("A112_L06_Wenli01"));
+        if (bAxeFlash || bExitFlash)
+        {
+            // Undo the bake camera for single, view-aligned meshes at the source renderer pivot (cm).
+            const auto* PC = GetWorld()->GetFirstPlayerController();
+            const auto* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+            if (Camera)
+            {
+                static const FQuat InverseBakeView = FVector(.8502932, -.3656261, -.3785750).Rotation().Quaternion().Inverse();
+                const FVector Pivot = bExitFlash ? FVector(0., .52338, .20548) : FVector(118., 0., 38.1);
+                const FQuat Facing = Camera->GetCameraRotation().Quaternion() * InverseBakeView;
+                const FVector Scale = Effect.Origin.GetScale3D();
+                const FVector Center = Effect.Origin.TransformPosition(Pivot);
+                Part->SetWorldTransform(FTransform(Facing, Center - Facing.RotateVector(Scale * Pivot), Scale));
+            }
         }
         Reader.Seek(Offset);
         float CustomUV = 0;
@@ -713,6 +867,30 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         if (!bValid)
         {
             continue;
+        }
+        // These tracks append source normals for displacement or rim shading.
+        if (Layer == TEXT("A116_L36_LeiSky02") || Layer == TEXT("A117_L52_LeiSky02") ||
+            Layer == TEXT("A105_L03_Lei01") || Layer == TEXT("A105_L04_Lei02") || Layer == TEXT("A105_L05_SawA") ||
+            Layer == TEXT("A112_L10_Wenli01") ||
+            Layer == TEXT("A112_L14_StonePose01") || Layer == TEXT("A112_L15_StonePose02") || Layer == TEXT("A112_L17_StoneLizi"))
+        {
+            const int64 NormalsAt = Reader.Tell();
+            Reader.Seek(Offset - sizeof(int32));
+            int32 FrameBytes = 0;
+            Reader << FrameBytes;
+            if (NormalsAt + int64(Vertices) * 12 != int64(Offset) + FrameBytes)
+            {
+                Part->SetVisibility(false);
+                continue;
+            }
+            Reader.Seek(NormalsAt);
+            Normals.Reserve(Vertices);
+            for (int32 J = 0; J < Vertices; ++J)
+            {
+                float X, Y, Z;
+                Reader << X << Y << Z;
+                Normals.Emplace(Z, X, Y);
+            }
         }
         if (Effect.Cue.Clip == TEXT("Attack11_Smoke") && Layer == TEXT("L05_StoneLizi"))
         {
@@ -813,11 +991,89 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
 // 销毁独立渲染件，不留下已被打断的跟武器层。
 void UNanamiLocalVfxComponent::DestroyPlayback(FPlayback& Effect)
 {
+    if (Effect.Thunder) Effect.Thunder->Destroy();
     for (const auto& Layer : Effect.Layers)
     {
         if (auto* Part = Layer.Get())
         {
             Part->DestroyComponent();
+        }
+    }
+}
+
+void UNanamiLocalVfxComponent::UpdateSword04Charge(FPlayback& Fx, double PreviousAge) const
+{
+    const FTransform Sword = GetOrigin(Fx.Cue);
+    if (PreviousAge < Sword04BurstDelay)
+    {
+        // Capture the birth pose even when a tick straddles the delay. The first
+        // visible mesh in the bake arrives later than the burst itself.
+        if (Fx.Age <= Sword04BurstDelay)
+        {
+            Fx.Origin = Sword;
+        }
+        else
+        {
+            Fx.Origin.BlendWith(Sword, (Sword04BurstDelay - PreviousAge) / (Fx.Age - PreviousAge));
+        }
+    }
+
+    // The three view-aligned meshes were baked around the emitter with an identity camera.
+    // Their center is fixed in world space. Only their orientation follows the view.
+    const auto* PC = GetWorld()->GetFirstPlayerController();
+    const auto* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+    if (Fx.Thunder && Camera)
+    {
+        Fx.Thunder->Tick(Sword, Camera->GetCameraLocation(), Fx.Age, float(Fx.Age - PreviousAge));
+    }
+    const FVector Center = Fx.Origin.TransformPosition(FVector(Sword04FlashOffsetCm, 0, 0));
+    const FTransform Flash(Camera ? Camera->GetCameraRotation().Quaternion() : FQuat::Identity,
+        Center, Fx.Origin.GetScale3D());
+    for (int32 L = 0; L < Fx.Layers.Num(); ++L)
+    {
+        if (auto* Part = Fx.Layers[L].Get())
+        {
+            const FString& Layer = Fx.Clip->Layers[L];
+            if (Layer == TEXT("A102_L00_Lei"))
+            {
+                Part->SetWorldTransform(Sword);
+            }
+            else if (Layer == TEXT("A102_L04_Lizi01Trail"))
+            {
+                Part->SetWorldTransform(Fx.Origin);
+            }
+            else
+            {
+                Part->SetWorldTransform(Flash);
+            }
+        }
+    }
+}
+
+void UNanamiLocalVfxComponent::UpdateAxe42(FPlayback& Fx, float DeltaSeconds) const
+{
+    const FTransform Weapon = GetOrigin(Fx.Cue);
+    const auto* PC = GetWorld()->GetFirstPlayerController();
+    const auto* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+    if (Fx.Thunder && Camera)
+    {
+        Fx.Thunder->Tick(Weapon, Camera->GetCameraLocation(), Fx.Age, DeltaSeconds);
+    }
+
+    // Atk42Fuzi/DG01 is at local Z -1.071 m. Only GlowA/B use View
+    // alignment. Cancel the bake camera in their local frame at that pivot.
+    const FVector& Pivot = Axe42Pivot;
+    static const FQuat InverseBakeView = FVector(.8502932, -.3656261, -.3785750).Rotation().Quaternion().Inverse();
+    const FQuat Facing = Camera ? Camera->GetCameraRotation().Quaternion() * InverseBakeView : Weapon.GetRotation();
+    const FVector Scale = Weapon.GetScale3D();
+    const FTransform Glow(Facing, Weapon.TransformPosition(Pivot) - Facing.RotateVector(Scale * Pivot), Scale);
+    for (int32 Index = 0; Index < Fx.Layers.Num(); ++Index)
+    {
+        if (auto* Part = Fx.Layers[Index].Get())
+        {
+            const FString& Layer = Fx.Clip->Layers[Index];
+            const bool bGlow = Layer == TEXT("A105_L08_GlowA") || Layer == TEXT("A105_L09_GlowB");
+            Part->SetWorldTransform(bGlow ? Glow : Weapon);
         }
     }
 }
@@ -829,6 +1085,8 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     UAnimInstance* Anim = PlannedAnim.Get();
     const FAnimMontageInstance* Current = Anim ? Anim->GetMontageInstanceForID(PlannedMontageId) : nullptr;
     const bool bLive = Current && Current->IsActive();
+    const bool bEnteringYellowExit = bLive && !bYellowHoldExitSeen && Motion.IsValid() &&
+        !Motion->GetExitSection().IsNone() && Motion->GetCurrentActionSection() == Motion->GetExitSection();
     if (SwordTrailMontage != INDEX_NONE)
     {
         if (bLive && Current->GetInstanceID() == SwordTrailMontage)
@@ -843,15 +1101,31 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     for (int32 I = Active.Num() - 1; I >= 0; --I)
     {
         FPlayback& Fx = Active[I];
+        const double PreviousAge = Fx.Age;
         Fx.Age += DeltaTime;
         const int32 Frame = FMath::FloorToInt(Fx.Age * 60.0 + 1e-5);
-        if (!Fx.Clip->Offsets.IsValidIndex(Frame) || (Fx.Cue.bActionBound && (!bLive || Fx.MontageId != PlannedMontageId)))
+        const bool bWindowEnded = Fx.Cue.EndSeconds > 0 && bLive &&
+            Current->GetPosition() - PlannedSectionStart >= Fx.Cue.EndSeconds;
+        // Skills 130831/130834 bind Atk44 and Atk44Dilie to the skill. Attack48 shares
+        // their UE montage, so retiring them on montage end alone leaks the gold burst.
+        const bool bHoldEnded = bEnteringYellowExit && Fx.Cue.Action == TEXT("YellowHold") &&
+            Fx.Cue.Clip.StartsWith(TEXT("Attack44_"));
+        if (bHoldEnded || !Fx.Clip->Offsets.IsValidIndex(Frame) || (Fx.Cue.bActionBound &&
+            (!bLive || Fx.MontageId != PlannedMontageId || bWindowEnded)))
         {
             DestroyPlayback(Fx);
             Active.RemoveAtSwap(I);
             continue;
         }
-        if ((Fx.Cue.Anchor == TEXT("Weapon") && Fx.Cue.Clip != TEXT("Attack31_Weapon")) || Fx.Cue.Anchor == TEXT("Root") || Fx.Cue.Anchor == TEXT("Sword03Shield") || Fx.Cue.Anchor == TEXT("Sword03Blade") || Fx.Cue.Anchor == TEXT("WeaponCase1") || Fx.Cue.Anchor == TEXT("WeaponCase2"))
+        if (Fx.Cue.Clip == Sword04Charge)
+        {
+            UpdateSword04Charge(Fx, PreviousAge);
+        }
+        else if (Fx.Cue.Clip == Axe42Fuzi)
+        {
+            UpdateAxe42(Fx, DeltaTime);
+        }
+        else if ((Fx.Cue.Anchor == TEXT("Weapon") && Fx.Cue.Clip != TEXT("Attack31_Weapon")) || Fx.Cue.Anchor == TEXT("Root") || Fx.Cue.Anchor == TEXT("Sword03Shield") || Fx.Cue.Anchor == TEXT("Sword03Blade") || IsWeaponCase(Fx.Cue.Anchor))
         {
             const FTransform T = GetOrigin(Fx.Cue);
             for (const auto& Part : Fx.Layers)
@@ -893,19 +1167,15 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     else
     {
         const float Seconds = Current->GetPosition() - PlannedSectionStart;
-        if (!bYellowHoldExitSeen)
+        if (bEnteringYellowExit)
         {
-            if (Motion.IsValid() && !Motion->GetExitSection().IsNone() &&
-                Motion->GetCurrentActionSection() == Motion->GetExitSection())
+            bYellowHoldExitSeen = true;
+            Pending.Reset();
+            for (const FCue& Cue : Cues)
             {
-                bYellowHoldExitSeen = true;
-                Pending.Reset();
-                for (const FCue& Cue : Cues)
+                if (Cue.Action == TEXT("YellowHoldExit"))
                 {
-                    if (Cue.Action == TEXT("YellowHoldExit"))
-                    {
-                        StartCue(Cue, PlannedMontageId, 0.f);
-                    }
+                    StartCue(Cue, PlannedMontageId, 0.f);
                 }
             }
         }
@@ -915,6 +1185,22 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
             if (Seconds < Cue.Seconds)
             {
                 ++I;
+                continue;
+            }
+            if (Cue.bRequiresEnhancedAxe)
+            {
+                const auto* Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
+                const auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+                if (!Combat || !Form || Combat->GetActiveActionId() != Cue.Action ||
+                    !Form->IsEnhancedAxeAction(Combat->GetActiveInstanceId()))
+                {
+                    Pending.RemoveAt(I);
+                    continue;
+                }
+            }
+            if (Cue.EndSeconds > 0 && Seconds >= Cue.EndSeconds)
+            {
+                Pending.RemoveAt(I);
                 continue;
             }
             StartCue(Cue, PlannedMontageId, FMath::Clamp(Seconds - Cue.Seconds, 0.f, 1.f / 30.f));

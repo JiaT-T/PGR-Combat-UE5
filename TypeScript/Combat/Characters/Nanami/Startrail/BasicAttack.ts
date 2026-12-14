@@ -9,7 +9,7 @@ export function resolveBasicAttack(phase: string, activeActionId: string, shield
         return phase === "Pressed" && hasBasicFollowUp ? swordShieldCombo[0] : "";
     }
     if (phase === "Held") {
-        return shieldAxe && active !== "yellowhold" && active !== "attack99" ? "Attack99" : "";
+        return shieldAxe && active !== "yellowhold" && active !== "attack42" ? "Attack42" : "";
     }
     if (phase !== "Pressed") {
         return "";

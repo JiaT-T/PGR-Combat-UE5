@@ -373,7 +373,7 @@ bool UCombatComponent::TryTrainingAction(FName Action, FString& Message)
     for (const auto& Skill : NanamiTrainingGM::GetSkills())
     {
         if (Action != Skill.Action || !NanamiTrainingGM::IsConfigured(Skill, Motion, bAxe)) continue;
-        if (Action == TEXT("Attack99") && !Form->CanStartAxeHeavy())
+        if (Action == TEXT("Attack42") && !Form->CanStartAxeHeavy())
         {
             Message = TEXT("重击需要至少 100 星芒或 100 超量。");
             return false;
@@ -524,7 +524,7 @@ ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& 
 ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName ActionId, ECombatActionEvent PreviousEvent,
     const FVector& Direction)
 {
-    if (ActionId == TEXT("Attack99"))
+    if (ActionId == TEXT("Attack42"))
     {
         const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
         if (!Form || !Form->CanStartAxeHeavy())

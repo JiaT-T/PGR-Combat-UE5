@@ -50,6 +50,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "Form")
     float GetStarlight() const { return Starlight; }
 
+    // Retain the qualifying action so VFX can query it after starlight has been spent.
+    bool IsEnhancedAxeAction(int64 InstanceId) const;
+
     UFUNCTION(BlueprintPure, Category = "Form")
     int32 GetOverload() const { return Overload; }
 
@@ -139,6 +142,7 @@ private:
     bool bYellowPressed = false;
     bool bHoldThresholdReached = false;
     int64 LastStartedInstanceId = 0;
+    int64 EnhancedAxeInstanceId = 0;
     int64 HoldInstanceId = 0;
 #if !UE_BUILD_SHIPPING
     void StudyAdvanceHoldEconomy();

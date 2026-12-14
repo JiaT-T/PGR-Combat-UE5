@@ -126,6 +126,10 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
     const double Lift = FMath::Max(0.0, Rise - GroundClearance) * 0.65;
     OutResult.Location.Z += Lift;
 
+    // Frame the blended view itself. During Attack42 the wheel can cross the
+    // top of the screen between the aerial view and the ordinary follow view.
+    const bool bHeavy = Action == TEXT("Attack42");
+    if (bHeavy) ApplyAbilityCamera(*Character, OutResult, DeltaTime);
     const FQuat Orientation = OutResult.Rotation.Quaternion();
     const double TanHorizontal = FMath::Tan(FMath::DegreesToRadians(OutResult.FOV * 0.5));
     const double TanVertical = TanHorizontal / FMath::Max(0.01f, OutResult.AspectRatio);
@@ -139,6 +143,19 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
             const double RequiredDepth = FMath::Max((FMath::Abs(Point.Y) + FramingPadding) / TanHorizontal,
                                                      (FMath::Abs(Point.Z) + FramingPadding) / TanVertical);
             Pullback = FMath::Max(Pullback, RequiredDepth - Point.X);
+        }
+    }
+    if (bHeavy)
+    {
+        const auto* Source = Character->FindComponentByInterface<ITrainingCameraCurveProvider>();
+        if (const auto EffectBounds = Source ? Source->GetTrainingCameraEffectBounds() : TOptional<FSphere>())
+        {
+            const FVector Center = Orientation.UnrotateVector(EffectBounds->Center - OutResult.Location);
+            const auto FitDepth = [Radius = EffectBounds->W](double Distance, double TanHalfAngle)
+            {
+                return (FMath::Abs(Distance) + Radius * FMath::Sqrt(1.0 + TanHalfAngle * TanHalfAngle)) / TanHalfAngle;
+            };
+            Pullback = FMath::Max(Pullback, FMath::Max(FitDepth(Center.Y, TanHorizontal), FitDepth(Center.Z, TanVertical)) - Center.X);
         }
     }
     const bool bSmoothFraming = Combat && (Combat->IsDodging() || SmoothedFramingActions.Contains(Combat->GetActiveActionId()));
@@ -166,7 +183,7 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
             OutResult.Location = Hit.Location;
         }
     }
-    ApplyAbilityCamera(*Character, OutResult, DeltaTime);
+    if (!bHeavy) ApplyAbilityCamera(*Character, OutResult, DeltaTime);
 }
 
 // 保留 CameraActor 的视图目标和自动激活行为，使用训练场专用的取景组件。
@@ -178,13 +195,13 @@ ATrainingCamera::ATrainingCamera(const FObjectInitializer& ObjectInitializer)
 // 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
 TArray<UTrainingCameraComponent::FAbilityCameraKey> UTrainingCameraComponent::LoadAbilityCamera(const ACharacter& Character, const TCHAR* ActionName)
 {
-    const bool bHeavy = FCString::Strcmp(ActionName, TEXT("Attack99")) == 0;
-    if (FParse::Param(FCommandLine::Get(), bHeavy ? TEXT("PGRDisableAttack99Camera") : TEXT("PGRDisableUltimateCamera")))
+    const bool bHeavy = FCString::Strcmp(ActionName, TEXT("Attack42")) == 0;
+    if (FParse::Param(FCommandLine::Get(), bHeavy ? TEXT("PGRDisableAttack42Camera") : TEXT("PGRDisableUltimateCamera")))
     {
         return {};
     }
     FString Path;
-    if (!bHeavy || !FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
+    if (!bHeavy || !FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack42Camera="), Path))
     {
         const auto* Source = Character.FindComponentByInterface<ITrainingCameraCurveProvider>();
         const FString File = Source ? Source->GetTrainingCameraCurveFile(FName(ActionName)) : FString();
@@ -244,8 +261,10 @@ namespace
         {
             return 1.f - FMath::SmoothStep(4.95f, 5.07f, Time);
         }
-        const float Enter = FMath::SmoothStep(1.16f, 1.43f, Time);
-        const float Leave = 1.f - FMath::SmoothStep(3.38f, 3.67f, Time);
+        // Attack42: 190886/190887 blend in over 0.5 s. The recording
+        // returns to the follow view just before the f26 ground impact.
+        const float Enter = FMath::SmoothStep(0.f, 0.5f, Time);
+        const float Leave = 1.f - FMath::SmoothStep(1.10f, 1.25f, Time);
         return Enter * Leave;
     }
 }
@@ -264,7 +283,7 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
     }
     const TArray<FAbilityCameraKey>* Track = nullptr;
     int32 CutFrame = INDEX_NONE;
-    if (Action == TEXT("Attack51") || Action == TEXT("Attack52") || Action == TEXT("Attack99"))
+    if (Action == TEXT("Attack51") || Action == TEXT("Attack52") || Action == TEXT("Attack42"))
     {
         Track = CameraCurveKeys.Find(Action);
         if (!Track)
@@ -318,7 +337,15 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
         const FAbilityCameraKey& B = Keys[Index + 1];
         const bool bBeforeCut = Index + 1 == CutFrame && Time < B.Time;
         const float T = bBeforeCut ? 0.f : FMath::Clamp((Time - A.Time) / (B.Time - A.Time), 0.f, 1.f);
-        CameraPreviewPosition = CameraPreviewStart + CameraPreviewHeading.RotateVector(FMath::Lerp(A.LocalPosition, B.LocalPosition, T));
+        FVector Pivot = CameraPreviewStart;
+        if (Action == TEXT("Attack42"))
+        {
+            // Follow the horizontal motion, keeping the focus height from
+            // CameraModify 190881 on the ground plane during the leap.
+            Pivot = Mesh->GetSocketLocation(TEXT("Bip001"));
+            Pivot.Z = Character.GetActorLocation().Z - Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 120.0;
+        }
+        CameraPreviewPosition = Pivot + CameraPreviewHeading.RotateVector(FMath::Lerp(A.LocalPosition, B.LocalPosition, T));
         CameraPreviewRotation = CameraPreviewHeading * FQuat::Slerp(A.LocalRotation, B.LocalRotation, T);
         if (Action == FName(TEXT("Attack52")))
         {
