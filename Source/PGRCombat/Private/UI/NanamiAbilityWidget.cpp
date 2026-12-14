@@ -432,7 +432,7 @@ void UNanamiAbilityWidget::RefreshNativeHudEffects(double Now)
 
 void UNanamiAbilityWidget::PlayDodgePressCue()
 {
-    if (const UWorld* World = GetWorld(); DodgeCharge && World && UltimateCinematicInstance == 0)
+    if (const UWorld* World = GetWorld(); DodgeRadialAtlas && DodgeCharge && World && UltimateCinematicInstance == 0)
     {
         DodgePressCueStart = World->GetTimeSeconds();
         RefreshDodgePressCue(DodgePressCueStart, false);
@@ -441,6 +441,8 @@ void UNanamiAbilityWidget::PlayDodgePressCue()
 
 void UNanamiAbilityWidget::RefreshDodgePressCue(double Now, bool bReset)
 {
+    // The legacy HUD binds a static arc to the same slot.
+    if (!DodgeRadialAtlas) return;
     if (bReset)
     {
         DodgePressCueStart = -1.0;
