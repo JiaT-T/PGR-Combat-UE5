@@ -1,4 +1,5 @@
 #include "Camera/TrainingCamera.h"
+#include "Camera/TrainingCameraCurveProvider.h"
 #include "Misc/PackageName.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -174,69 +175,64 @@ ATrainingCamera::ATrainingCamera(const FObjectInitializer& ObjectInitializer)
 {
 }
 
+// 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
+TArray<UTrainingCameraComponent::FAbilityCameraKey> UTrainingCameraComponent::LoadAbilityCamera(const ACharacter& Character, const TCHAR* ActionName)
+{
+    const bool bHeavy = FCString::Strcmp(ActionName, TEXT("Attack99")) == 0;
+    if (FParse::Param(FCommandLine::Get(), bHeavy ? TEXT("PGRDisableAttack99Camera") : TEXT("PGRDisableUltimateCamera")))
+    {
+        return {};
+    }
+    FString Path;
+    if (!bHeavy || !FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
+    {
+        const auto* Source = Character.FindComponentByInterface<ITrainingCameraCurveProvider>();
+        const FString File = Source ? Source->GetTrainingCameraCurveFile(FName(ActionName)) : FString();
+        if (File.IsEmpty()) return {};
+        Path = FPaths::Combine(FPaths::ProjectContentDir(), File);
+    }
+    TArray<FString> Lines;
+    TArray<FAbilityCameraKey> Keys;
+    if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.Num() < 3)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("PGR_ABILITY_CAMERA %s missing curve file; using ordinary follow camera"), ActionName);
+        return {};
+    }
+    for (int32 Index = 1; Index < Lines.Num(); ++Index)
+    {
+        TArray<FString> Cells;
+        Lines[Index].ParseIntoArray(Cells, TEXT(","), false);
+        double V[9];
+        if (Cells.Num() != 10)
+        {
+            return {};
+        }
+        for (int32 Col = 0; Col < 9; ++Col)
+        {
+            if (!LexTryParseString(V[Col], *Cells[Col + 1]) || !FMath::IsFinite(V[Col]))
+            {
+                return {};
+            }
+        }
+        if (V[0] < 0 || (!Keys.IsEmpty() && V[0] <= Keys.Last().Time) || V[8] <= 1 || V[8] >= 175)
+        {
+            return {};
+        }
+        // 按 Unity 的右、上、前轴转到 UE，并将距离换算为厘米。
+        const double VFov = V[8];
+        const FQuat Rotation(V[6], V[4], V[5], V[7]);
+        if (Rotation.SizeSquared() < 0.8 || Rotation.SizeSquared() > 1.2)
+        {
+            return {};
+        }
+        Keys.Add({float(V[0]), FVector(V[3], V[1], V[2]) * 100.0, Rotation.GetNormalized(), float(VFov)});
+    }
+    UE_LOG(LogTemp, Display, TEXT("PGR_ABILITY_CAMERA %s loaded %d samples"), ActionName, Keys.Num());
+    return Keys;
+}
+
 namespace
 {
-    struct FAbilityCameraKey
-    {
-        float Time;
-        FVector LocalPosition;
-        FQuat LocalRotation;
-        float VerticalFov;
-    };
-
-    // 优先使用本地验收曲线，常规启动从开发包内读取轨迹；保留回退开关做对照。
-    TArray<FAbilityCameraKey> LoadAbilityCamera(const TCHAR* ActionName)
-    {
-        const bool bHeavy = FCString::Strcmp(ActionName, TEXT("Attack99")) == 0;
-        if (FParse::Param(FCommandLine::Get(), bHeavy ? TEXT("PGRDisableAttack99Camera") : TEXT("PGRDisableUltimateCamera")))
-        {
-            return {};
-        }
-        FString Path;
-        if (!bHeavy || !FParse::Value(FCommandLine::Get(), TEXT("PGRPreviewAttack99Camera="), Path))
-        {
-            Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Camera/Nanami"), FString(ActionName) + TEXT(".csv"));
-        }
-        TArray<FString> Lines;
-        TArray<FAbilityCameraKey> Keys;
-        if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.Num() < 3)
-        {
-            UE_LOG(LogTemp, Warning, TEXT("PGR_ABILITY_CAMERA %s missing curve file; using ordinary follow camera"), ActionName);
-            return {};
-        }
-        for (int32 Index = 1; Index < Lines.Num(); ++Index)
-        {
-            TArray<FString> Cells;
-            Lines[Index].ParseIntoArray(Cells, TEXT(","), false);
-            double V[9];
-            if (Cells.Num() != 10)
-            {
-                return {};
-            }
-            for (int32 Col = 0; Col < 9; ++Col)
-            {
-                if (!LexTryParseString(V[Col], *Cells[Col + 1]) || !FMath::IsFinite(V[Col]))
-                {
-                    return {};
-                }
-            }
-            if (V[0] < 0 || (!Keys.IsEmpty() && V[0] <= Keys.Last().Time) || V[8] <= 1 || V[8] >= 175)
-            {
-                return {};
-            }
-            // 按 Unity 的右、上、前轴转到 UE，并将距离换算为厘米。
-            const double VFov = V[8];
-            const FQuat Rotation(V[6], V[4], V[5], V[7]);
-            if (Rotation.SizeSquared() < 0.8 || Rotation.SizeSquared() > 1.2)
-            {
-                return {};
-            }
-            Keys.Add({float(V[0]), FVector(V[3], V[1], V[2]) * 100.0, Rotation.GetNormalized(), float(VFov)});
-        }
-        UE_LOG(LogTemp, Display, TEXT("PGR_ABILITY_CAMERA %s loaded %d samples"), ActionName, Keys.Num());
-        return Keys;
-    }
-
     // 腾空时混合特殊镜头，落地和收势仍由普通跟随镜头取景。
     float AbilityCameraWeight(FName Action, float Time)
     {
@@ -259,24 +255,24 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
 {
     const UCombatComponent* Combat = Character.FindComponentByClass<UCombatComponent>();
     const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
+    if (CurveOwner.Get() != &Character)
+    {
+        CurveOwner = &Character;
+        CameraCurveKeys.Reset();
+        CameraPreviewInstance = 0;
+        CameraPreviewLastWeight = 0.f;
+    }
     const TArray<FAbilityCameraKey>* Track = nullptr;
     int32 CutFrame = INDEX_NONE;
-    if (Action == FName(TEXT("Attack51")))
+    if (Action == TEXT("Attack51") || Action == TEXT("Attack52") || Action == TEXT("Attack99"))
     {
-        static const auto SwordUltimate = LoadAbilityCamera(TEXT("Attack51"));
-        Track = &SwordUltimate;
-        CutFrame = 136;
-    }
-    else if (Action == FName(TEXT("Attack52")))
-    {
-        static const auto AxeUltimate = LoadAbilityCamera(TEXT("Attack52"));
-        Track = &AxeUltimate;
-        CutFrame = 148;
-    }
-    else if (Action == FName(TEXT("Attack99")))
-    {
-        static const auto AxeHeavy = LoadAbilityCamera(TEXT("Attack99"));
-        Track = &AxeHeavy;
+        Track = CameraCurveKeys.Find(Action);
+        if (!Track)
+        {
+            Track = &CameraCurveKeys.Add(Action, LoadAbilityCamera(Character, *Action.ToString()));
+        }
+        if (Action == TEXT("Attack51")) CutFrame = 136;
+        if (Action == TEXT("Attack52")) CutFrame = 148;
     }
     const USkeletalMeshComponent* Mesh = Character.GetMesh();
     const UAnimInstance* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;

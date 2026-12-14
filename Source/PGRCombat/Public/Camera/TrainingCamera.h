@@ -46,6 +46,18 @@ private:
     UPROPERTY(Config, EditDefaultsOnly, Category = "Framing")
     TSet<FName> SmoothedFramingActions;
 
+    struct FAbilityCameraKey
+    {
+        float Time;
+        FVector LocalPosition;
+        FQuat LocalRotation;
+        float VerticalFov;
+    };
+
+    TWeakObjectPtr<const ACharacter> CurveOwner;
+    TMap<FName, TArray<FAbilityCameraKey>> CameraCurveKeys;
+    static TArray<FAbilityCameraKey> LoadAbilityCamera(const ACharacter& Character, const TCHAR* ActionName);
+
     // 仅在指定招式使用其镜头轨，收势回到普通跟随。
     void ApplyAbilityCamera(const ACharacter& Character, FMinimalViewInfo& View, float DeltaTime);
     int64 CameraPreviewInstance = 0;

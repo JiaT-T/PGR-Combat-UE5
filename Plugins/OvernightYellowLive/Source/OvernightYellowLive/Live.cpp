@@ -75,8 +75,8 @@ class FYLive: public IModuleInterface {
   const FIntPoint sz=world->GetGameViewport()->Viewport->GetSizeXY();if(sz.X<32||sz.Y<32)return;
   TInlineComponentArray<UProceduralMeshComponent*> cs(pawn);UProceduralMeshComponent* cut=nullptr;UProceduralMeshComponent* extra=nullptr;int32 count=0;
   for(auto* c:cs){if(!IsValid(c)||c==Proxy.Get()||c->bHiddenInGame)continue;
-   if(Source(c,TEXT("/Game/LocalOnly/NanamiVfx/Attack31/Native/MI_L11_SawA.MI_L11_SawA"))){cut=c;count++;}
-   if(Source(c,TEXT("/Game/LocalOnly/NanamiVfx/Attack31/Native/MI_L30_SawEdge.MI_L30_SawEdge")))extra=c;
+   if(Source(c,TEXT("/Game/Characters/Nanami/Startrail/VFX/Attack31/Native/MI_L11_SawA.MI_L11_SawA"))){cut=c;count++;}
+   if(Source(c,TEXT("/Game/Characters/Nanami/Startrail/VFX/Attack31/Native/MI_L30_SawEdge.MI_L30_SawEdge")))extra=c;
   }
   if(count!=1){SetInactive();return;}
   if((PriorCut.IsValid()&&PriorCut.Get()!=cut)||(PriorExtra.IsValid()&&extra&&PriorExtra.Get()!=extra))SetInactive();

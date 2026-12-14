@@ -87,6 +87,7 @@ private:
     TArray<TObjectPtr<UMaterialInstanceDynamic>> UltimateOutlineMIDs;
     TArray<FLinearColor> UltimateNormalOutlineWidths;
     TWeakObjectPtr<USkeletalMeshComponent> UltimateOutlineMesh;
+    static FString UltimateScreenDirectory();
     void LoadUltimateScreenClips();
     void SetUltimateSpeedBackground(USkeletalMeshComponent* Mesh, UTexture2D* Texture, const FLinearColor& Frame);
     void ClearUltimateSpeedBackground();

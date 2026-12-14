@@ -52,7 +52,7 @@ void UNanamiLocalVfxComponent::TickSwordTrail(float Time)
     }
     if (!SwordTrail.IsValid())
     {
-        auto* Material=LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/ActionTrail/M_Trail02.M_Trail02"));
+        auto* Material = SwordTrailMaterial.LoadSynchronous();
         if (!Material)
         {
             ResetSwordTrail();

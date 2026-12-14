@@ -29,12 +29,6 @@ namespace
     const FName WeaponAnchor(TEXT("Bip001Prop2"));
     const FName PelvisAnchor(TEXT("Bip001Pelvis"));
 
-    // 七实运行时使用的特效时间线和网格快照。
-    FString DataPath(const FString& Filename)
-    {
-        return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data"), Filename);
-    }
-
     bool UsesOvernightOriginalGlow()
     {
         static const bool Enabled = FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02OriginalGlow"));
@@ -158,6 +152,34 @@ UNanamiLocalVfxComponent::UNanamiLocalVfxComponent()
     PrimaryComponentTick.bCanEverTick = true;
     PrimaryComponentTick.bStartWithTickEnabled = false;
     PrimaryComponentTick.TickGroup = TG_PostPhysics;
+}
+
+FString UNanamiLocalVfxComponent::DataPath(const FString& Filename) const
+{
+    FString Root;
+    if (!FPackageName::TryConvertLongPackageNameToFilename(VfxRoot.Path, Root)) return {};
+    const FString File = FPaths::Combine(Root, TEXT("Data"), Filename);
+#if WITH_EDITOR
+    // Source-only third-hit captures are installed separately from the relocated runtime data.
+    if ((Filename.StartsWith(TEXT("s03-")) || Filename.StartsWith(TEXT("Attack03_Source"))) && !FPaths::FileExists(File))
+        return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data"), Filename);
+#endif
+    return File;
+}
+
+FString UNanamiLocalVfxComponent::GetTrainingCameraCurveFile(FName Action) const
+{
+    if (Action == TEXT("Attack99")) return Attack99CameraFile.FilePath;
+    if (Action != TEXT("Attack51") && Action != TEXT("Attack52")) return {};
+    const FString Name = Action.ToString() + TEXT(".csv");
+    const FString Path = FPaths::Combine(FPaths::GetPath(Attack99CameraFile.FilePath), Name);
+#if WITH_EDITOR
+    // Local ultimate captures predate the role directory and are not part of the repository.
+    const FString Legacy = FPaths::Combine(TEXT("Camera/Nanami"), Name);
+    if (!FPaths::FileExists(FPaths::ProjectContentDir() / Path) && FPaths::FileExists(FPaths::ProjectContentDir() / Legacy))
+        return Legacy;
+#endif
+    return Path;
 }
 
 void UNanamiLocalVfxComponent::InitializeComponent()
@@ -287,6 +309,18 @@ bool UNanamiLocalVfxComponent::ReadCues()
             && FPaths::FileExists(DataPath(TEXT("Attack03_SourceAir.pgrfx"))) && FPaths::FileExists(DataPath(TEXT("Attack03_SourceBlade.pgrfx")))
             && (!bSolids || FPaths::FileExists(DataPath(TEXT("Attack03_SourceHeld.pgrfx")))))
             CueFile = Candidate;
+    }
+    SourceQueues.Reset();
+    if (bSolids && FStringView(CueFile).StartsWith(TEXT("s03-full-cues")))
+    {
+        TArray<FString> SortRows;
+        FFileHelper::LoadFileToStringArray(SortRows, *DataPath(TEXT("s03-source-sort.csv")));
+        for (const FString& Row : SortRows)
+        {
+            FString Key, Value;
+            if (Row.Split(TEXT("|"), &Key, &Value, ESearchCase::CaseSensitive, ESearchDir::FromEnd))
+                SourceQueues.Add(Key, FCString::Atoi(*Value));
+        }
     }
     if (!FFileHelper::LoadFileToStringArray(Lines, *DataPath(CueFile)))
     {
@@ -494,9 +528,15 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
             ? (Layer.StartsWith(TEXT("A102")) ? TEXT("Attack04_Charge") :
                 Layer.StartsWith(TEXT("A101")) ? TEXT("Attack03_Blade") : TEXT("Attack03_Air")) : Cue.Clip;
         const bool bOriginalBlade = UsesOvernightAttack02(Cue.Clip) && IsOvernightAttack02Layer(Layer);
-        const FString Path = bOriginalBlade
+        FString Path = bOriginalBlade
             ? FString::Printf(TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_%s.MI_FromOriginal_%s"), *Layer, *Layer)
-            : FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/%s/Native/%s.%s"), *Scope, *Asset, *Asset);
+            : FString::Printf(TEXT("%s/%s/Native/%s.%s"), *VfxRoot.Path, *Scope, *Asset, *Asset);
+#if WITH_EDITOR
+        if (Scope == TEXT("Attack03_SourceHeld") && !FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path)))
+        {
+            Path = FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/Attack03_SourceHeld/Native/%s.%s"), *Asset, *Asset);
+        }
+#endif
         UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *Path);
         if (!Material)
         {
@@ -512,8 +552,8 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
             (Layer.EndsWith(TEXT("_Saw")) || Layer.EndsWith(TEXT("_SawA")));
         Part->SetTranslucentSortPriority(bAxeEdge ? 70 + I : I);
         if(Cue.Action==TEXT("Attack03") && FParse::Param(FCommandLine::Get(),TEXT("S03OriginalSolids"))) {
-            static const TMap<FString,int32> SourceQueues=[](){TMap<FString,int32> R;TArray<FString> Ls;FFileHelper::LoadFileToStringArray(Ls,*DataPath(TEXT("s03-source-sort.csv")));for(const auto& Ln:Ls){FString K,V;if(Ln.Split(TEXT("|"),&K,&V,ESearchCase::CaseSensitive,ESearchDir::FromEnd))R.Add(K,FCString::Atoi(*V));}return R;}();
-            if(auto Q=SourceQueues.Find(Cue.Clip+TEXT("|")+Layer))Part->SetTranslucentSortPriority(*Q-3000);
+            if (const int32* Priority = SourceQueues.Find(Cue.Clip + TEXT("|") + Layer))
+                Part->SetTranslucentSortPriority(*Priority - 3000);
         }
         if (Layer.EndsWith(TEXT("_Mask")) && !Layer.StartsWith(TEXT("L")) &&
             (Cue.Clip.EndsWith(TEXT("_ExImpact")) || Cue.Clip.StartsWith(TEXT("Attack43_")) || Cue.Clip.StartsWith(TEXT("Attack44_")) ||
@@ -694,10 +734,11 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         {
             if(Effect.Cue.Clip==TEXT("Attack03_SourceHeld")) {
                 struct FCapture {TArray<FVector3f> N;TArray<FLinearColor> C;TArray<float> R;};static TMap<FString,FCapture> Loaded;
-                if(!Loaded.Contains(Layer)){FCapture C;TArray<uint8> Bytes;if(FFileHelper::LoadFileToArray(Bytes,*DataPath(TEXT("s03-held-")+Layer+TEXT(".bin"))) && Bytes.Num()>=8){FMemoryReader M(Bytes);uint32 N,F;M<<N<<F;
+                const FString CapturePath = DataPath(TEXT("s03-held-")+Layer+TEXT(".bin"));
+                if(!Loaded.Contains(CapturePath)){FCapture C;TArray<uint8> Bytes;if(FFileHelper::LoadFileToArray(Bytes,*CapturePath) && Bytes.Num()>=8){FMemoryReader M(Bytes);uint32 N,F;M<<N<<F;
                     if(N==(uint32)Vertices && F==120 && 8+int64(N)*12+int64(F)*20==Bytes.Num()){C.N.SetNum(N);C.C.SetNum(F);C.R.SetNum(F);for(auto& V:C.N){M<<V.X<<V.Y<<V.Z;}for(uint32 f=0;f<F;++f){auto& A=C.C[f];M<<A.R<<A.G<<A.B<<A.A<<C.R[f];}}}
-                    Loaded.Add(Layer,MoveTemp(C));}
-                auto& C=Loaded.FindChecked(Layer);const auto* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
+                    Loaded.Add(CapturePath,MoveTemp(C));}
+                auto& C=Loaded.FindChecked(CapturePath);const auto* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
                 if(!PC || !PC->PlayerCameraManager || C.N.Num()!=Vertices || !C.R.IsValidIndex(Sample)){Part->SetVisibility(false);continue;}
                 const FVector Cam=PC->PlayerCameraManager->GetCameraLocation();const auto Tf=Part->GetComponentTransform();
                 if(Layer==TEXT("E3BladeMd010011L")){UV2.Reserve(Vertices);UV3.Reserve(Vertices);for(int v=0;v<Vertices;++v){const auto V=(Cam-Tf.TransformPosition(Positions[v]))*.01;const auto N=Tf.TransformVectorNoScale(FVector(C.N[v])).GetSafeNormal();UV1[v]=FVector2D(V.Y,V.Z);UV2.Emplace(V.X,N.X);UV3.Emplace(N.Y,N.Z);}}

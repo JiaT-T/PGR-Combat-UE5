@@ -60,12 +60,15 @@ void ATrainingHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
     Super::EndPlay(EndPlayReason);
 }
 
-namespace
+FString ATrainingHUD::UltimateScreenDirectory()
 {
-    FString UltimateScreenDirectory()
-    {
+    const FString Directory = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Characters/Nanami/Startrail/VFX/Data/UltimateScreen"));
+#if WITH_EDITOR
+    // Only the materials ship. Existing local screen captures can remain in their original directory.
+    if (!FPaths::DirectoryExists(Directory))
         return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data/UltimateScreen"));
-    }
+#endif
+    return Directory;
 }
 
 void ATrainingHUD::LoadUltimateScreenClips()
@@ -153,7 +156,7 @@ void ATrainingHUD::SetOriginalRadial(FName Action, float Time)
     if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableOriginalUltimateRadial"))) return;
     if (!OriginalRadialVolume && GetWorld() && !OriginalRadialClips.IsEmpty())
     {
-        UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LocalOnly/NanamiVfx/UltimateScreen/M_OriginalUltimateRadial.M_OriginalUltimateRadial"));
+        UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/M_OriginalUltimateRadial.M_OriginalUltimateRadial"));
         if (!Base) { OriginalRadialClips.Reset(); return; }
 #if WITH_EDITOR
         Base->EnsureIsComplete();
@@ -280,7 +283,7 @@ void ATrainingHUD::SetUltimateSpeedBackground(USkeletalMeshComponent* Mesh, UTex
     if (!GetWorld()) return;
     if (!UltimateSpeedVolume)
     {
-        UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LocalOnly/NanamiVfx/UltimateScreen/M_AxeSpeedBackground.M_AxeSpeedBackground"));
+        UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/M_AxeSpeedBackground.M_AxeSpeedBackground"));
         if (!Base) return;
 #if WITH_EDITOR
         Base->EnsureIsComplete();

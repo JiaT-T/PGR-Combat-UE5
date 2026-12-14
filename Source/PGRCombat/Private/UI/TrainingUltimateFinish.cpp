@@ -12,7 +12,7 @@
 void ATrainingHUD::LoadOriginalUltimateFinish()
 {
     TArray<FString> Lines;
-    const FString Path = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data/UltimateScreen/OriginalColorOutline.tsv"));
+    const FString Path = FPaths::Combine(UltimateScreenDirectory(), TEXT("OriginalColorOutline.tsv"));
     if (!FFileHelper::LoadFileToStringArray(Lines, *Path)) return;
     for (const FString& Line : Lines)
     {
@@ -59,7 +59,7 @@ void ATrainingHUD::UpdateOriginalUltimateFinish(FName Action, float Time, USkele
     if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableOriginalUltimateFinish"))) return;
     if (!UltimateColorVolume && GetWorld() && !UltimateFinishClips.IsEmpty())
     {
-        if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/LocalOnly/NanamiVfx/UltimateScreen/M_OriginalUltimateColor.M_OriginalUltimateColor")))
+        if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/M_OriginalUltimateColor.M_OriginalUltimateColor")))
         {
 #if WITH_EDITOR
             Base->EnsureIsComplete();
