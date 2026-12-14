@@ -30,7 +30,7 @@ TSharedPtr<FGardenerHitBank> GetBank(int32 Id){
  TArray<uint8>Raw;Raw.SetNumUninitialized(Sz);if(!FCompression::UncompressMemory(NAME_Zlib,Raw.GetData(),Sz,B.GetData()+12,B.Num()-12))return {};
  FRd R{Raw};if(R.R<int>()!=0x33414750||R.R<int>()!=1||R.R<int>()!=Id)return {};
  auto K=MakeShared<FGardenerHitBank>();K->FPS=R.R<int>();K->F=R.C(150);if(K->FPS!=60||K->F<2||R.R<int>()!=24||R.R<int>()!=11)return {};K->N=R.C(16);if(!K->N)return {};
- for(int l=0;l<K->N;l++){R.R<int>();K->Trail.Add(R.C(1));K->Mat.Add(R.C(5));K->Max.Add(0);K->Bounds.Add(FBox(ForceInit));}
+ for(int l=0;l<K->N;l++){R.R<int>();K->Trail.Add(R.C(1));K->Mat.Add(R.C(Id==-1827111596?3:5));K->Max.Add(0);K->Bounds.Add(FBox(ForceInit));}
  K->L.SetNum(K->N*K->F);
  for(int j=0;j<K->L.Num();j++){
   auto& L=K->L[j];int nt=R.C(264);if(!nt)continue;L.T.SetNum(nt);
@@ -77,6 +77,16 @@ void AGardenerContactReplay::SetActiveSample(int32 Fr,const FVector& SourceToCam
 void AGardenerContactReplay::Trigger(const FVector&At,const FQuat&Q){SetActorLocationAndRotation(At,Q);Age=0;bRunning=true;}
 void AGardenerContactReplay::Tick(float dt){Super::Tick(dt);if(bManual||!Bank||!bRunning)return;int f=FMath::FloorToInt(60*Age+1e-4);auto*PC=GetWorld()->GetFirstPlayerController();if(!PC||!PC->PlayerCameraManager)return;
  FVector Dir=PC->PlayerCameraManager->GetCameraLocation()-GetActorLocation();if(f>=Bank->F){UE_LOG(LogTemp,Display,TEXT("GD_HITFX_END skill=%d sourceFrames=%d"),CurrentSkill,Bank->F);if(bPooled){SetActiveSample(Bank->F-1,Dir);bRunning=false;}else{Destroy();}return;}SetActiveSample(f,Dir);if(f>=1&&f<=3)UE_LOG(LogTemp,Display,TEXT("GD_HITFX_DRAW skill=%d frame=%d triangles=%d"),CurrentSkill,f,SubmittedTriangles);Age+=dt;}
+void UGardenerHitFxRelay::EndPlay(const EEndPlayReason::Type Reason)
+{
+ // Owner is not a lifetime binding for spawned actors. A reset can happen mid-effect.
+ for (auto& Fx : Pool)
+ {
+  if (IsValid(Fx)) Fx->Destroy();
+ }
+ Pool.Reset();
+ Super::EndPlay(Reason);
+}
 void UGardenerHitFxRelay::Watch(AGardenerChargePawn* S){
  if(!S)return;S->OnConfirmedContact.AddDynamic(this,&UGardenerHitFxRelay::OnOriginalHit);FActorSpawnParameters SP;SP.Owner=S;SP.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
  TArray<int32>Ids{902101,902102,902103,902103,902103,902104,902106};if(FParse::Param(FCommandLine::Get(),TEXT("GardenerOriginalWarning"))){Ids.Add(-1827111596);S->OnOriginalCue.AddDynamic(this,&UGardenerHitFxRelay::OnSourceWarning);}

@@ -10,7 +10,7 @@ bool ANativeGardenerAI::EvaluateNative(UBehaviorTree*T,int K,int V,int Serial,AA
  SourceBrain->StopTree(EBTStopMode::Forced);Unknown=false;LastUnknown=0;Commands.Reset();Visited.Reset();Attack=0;Result=-9;
  BB->SetValueAsInt(TEXT("ObservedBits"),K);BB->SetValueAsInt(TEXT("TruthBits"),V);BB->SetValueAsInt(TEXT("OwnerEpoch"),Serial);BB->SetValueAsObject(TEXT("SourceOwner"),GetPawn());BB->SetValueAsObject(TEXT("SourceTarget"),Target);
  SourceBrain->StartTree(*T,EBTExecutionMode::SingleRun);int n=0;for(;n<160&&Result==-9;n++)SourceBrain->TickComponent(.033333f,LEVELTICK_All,nullptr);
- if(Result==-9)return false;if(Result!=1){Attack=0;Commands.Reset();}
+ if(Result==-9){SourceBrain->StopTree(EBTStopMode::Forced);return false;}if(Result!=1){Attack=0;Commands.Reset();}
  SourceBrain->StopTree(EBTStopMode::Forced);return true;
 }
 EBTNodeResult::Type UGardenerSourceTreeLeaf::ExecuteTask(UBehaviorTreeComponent& B,uint8*){
@@ -18,7 +18,8 @@ EBTNodeResult::Type UGardenerSourceTreeLeaf::ExecuteTask(UBehaviorTreeComponent&
  if(Boundary){A->Result=A->Unknown?-1:Boundary==1?1:0;return EBTNodeResult::Succeeded;}
  if(A->Unknown)return EBTNodeResult::Failed;
  A->Visited.Add(OriginalNode);
- if(PredicateSlot>=0){const int mask=1<<PredicateSlot;if(!(A->Observed()&mask)){A->Unknown=true;A->LastUnknown=OriginalNode;return EBTNodeResult::Failed;}bool v=bool(A->TruthBits()&mask)!=bNegateOriginal;return v?EBTNodeResult::Succeeded:EBTNodeResult::Failed;}
+ if(PredicateSlot>=32){A->Unknown=true;return EBTNodeResult::Failed;}
+ if(PredicateSlot>=0){const uint32 mask=1u<<PredicateSlot;if(!(A->Observed()&mask)){A->Unknown=true;A->LastUnknown=OriginalNode;return EBTNodeResult::Failed;}bool v=bool(A->TruthBits()&mask)!=bNegateOriginal;return v?EBTNodeResult::Succeeded:EBTNodeResult::Failed;}
  if(bEmitsCommand){A->Commands.Add(OriginalNode);if(CastOriginalSkill)A->Attack=CastOriginalSkill;}return EBTNodeResult::Succeeded;
 }
 FString UGardenerSourceTreeLeaf::GetStaticDescription()const{if(Boundary)return TEXT("UE adapter output only; not an original package node");return FString::Printf(TEXT("Original node %d | %s(%s) | predicate slot %d; inverted=%d"),OriginalNode,*Operation,*OriginalArguments,PredicateSlot,bNegateOriginal);}

@@ -5,6 +5,12 @@ public class PGRGardener:ModuleRules {
   PCHUsage=PCHUsageMode.UseExplicitOrSharedPCHs;
   PublicDependencyModuleNames.AddRange(new[]{"Core","CoreUObject","Engine"});
   PrivateDependencyModuleNames.AddRange(new[]{"Projects","Json","InputCore","ProceduralMeshComponent","RenderCore"});
+  foreach (string Name in new[] { "GardenerEncounter", "GardenerStageEnd", "GardenerStageHold",
+                                  "GardenerStagePositions", "GardenerStageFloorResolved", "RoleTarget" })
+  {
+   if (File.Exists(Path.Combine(PluginDirectory, "Resources", Name + ".json")))
+    RuntimeDependencies.Add("$(PluginDir)/Resources/" + Name + ".json", StagedFileType.UFS);
+  }
   if (Directory.Exists(Path.Combine(PluginDirectory, "Resources/HitFx")))
   RuntimeDependencies.Add("$(PluginDir)/Resources/HitFx/*.gdfx",StagedFileType.UFS);
   if (File.Exists(Path.Combine(PluginDirectory, "Resources/Charge.json")))

@@ -36,6 +36,7 @@ class PGRGARDENER_API UGardenerHitFxRelay:public UActorComponent {
  GENERATED_BODY()
  public:
  void Watch(AGardenerChargePawn* Source);
+ void EndPlay(const EEndPlayReason::Type Reason) override;
  UFUNCTION() void OnOriginalHit(int32 Skill,int32 Missile,int32 State,int32 OriginalType,AActor* Target);
  bool Present(int32 Skill,int32 Missile,int32 State,int32 OriginalType,AActor* Target,const TOptional<FQuat>& TrustedProjectileRotation);
  UFUNCTION() void OnSourceWarning(int32 Skill,int32 Frame,FString Raw);int32 Warnings=0,WarningRejected=0;int32 Accepted=0,Rejected=0;UPROPERTY()TArray<TObjectPtr<AGardenerContactReplay>> Pool;

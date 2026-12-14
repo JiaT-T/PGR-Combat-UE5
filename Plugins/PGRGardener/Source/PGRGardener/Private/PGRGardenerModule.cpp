@@ -10,6 +10,7 @@
 #include "Camera/CameraComponent.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Misc/Paths.h"
+#include "Misc/PackageName.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "GameFramework/PlayerController.h"
@@ -24,6 +25,22 @@ class FGardenerMod:public IModuleInterface{
  void Log(UWorld* W,const FString& S){UE_LOG(LogTemp,Display,TEXT("GD_TRAINING %s"),*S);if(!Smoke&&GEngine)GEngine->AddOnScreenDebugMessage(-1,4,FColor::Yellow,S);}
  void Test(UWorld*W,bool B,const TCHAR* N){++Checks;if(!B)++Fail;Log(W,FString::Printf(TEXT("%s %s"),B?TEXT("PASS"):TEXT("FAIL"),N));}
  void OnTick(UWorld*W,ELevelTick,float Dt){
+  if (!W || !W->IsGameWorld()) return;
+  static const bool MissingTrainingData = [](){
+   FString Audit;
+   return !FParse::Value(FCommandLine::Get(), TEXT("GardenerHitFxAudit="), Audit)
+      && (!FPaths::FileExists(FPaths::ProjectPluginsDir()/TEXT("PGRGardener/Resources/Charge.json"))
+          || !FPackageName::DoesPackageExist(TEXT("/Game/Enemies/Gardener/Model/SK_Gardener")));
+  }();
+  if (MissingTrainingData)
+  {
+   UE_LOG(LogTemp, Warning, TEXT("GD_TRAINING_DISABLED missing local Gardener mesh or Charge.json; see docs/integration/gardener.md"));
+   FWorldDelegates::OnWorldPostActorTick.Remove(Handle);
+   Handle.Reset();
+   if (Smoke || FParse::Param(FCommandLine::Get(),TEXT("GardenerBranchesTest")) || FParse::Param(FCommandLine::Get(),TEXT("GardenerStagesTest")))
+    FPlatformMisc::RequestExitWithStatus(false, 8);
+   return;
+  }
   if(GardenerTrainingBranches(W,Dt))return;if(GardenerTrainingWaves(W,Dt))return;if(GardenerContactAuditTick(W))return;
   if(!W||!W->IsGameWorld()||!W->GetMapName().Contains("L_NanamiTraining"))return;auto PC=W->GetFirstPlayerController();if(!PC)return;auto* Player=Cast<ACharacter>(PC->GetPawn());if(!Player||!Player->GetMesh()||!Player->GetMesh()->GetSkeletalMeshAsset())return;
   if(OldWorld.Get()!=W){OldWorld=W;Trial.Reset();Step=0;Checks=0;Fail=0;Elapsed=0;UntilIdle=0;}
@@ -54,7 +71,16 @@ class FGardenerMod:public IModuleInterface{
  if(E->ActiveOriginalSkill==902103){FVector Foot=Player->GetActorLocation();Foot.Z-=Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();float R=Player->GetCapsuleComponent()->GetScaledCapsuleRadius();for(auto M:{90210301,90210302,90210303})E->TryCircleContact(E->Epoch,M,Player,E->GetActorLocation(),Foot,R,true);}if(UntilIdle>0&&Elapsed>=UntilIdle){E->ReturnToStand();UntilIdle=0;}
   int Key=0;int testSlot=Step/2+1;
   if(Smoke){
-   if(Step>=6){if(auto* Relay=E->FindComponentByClass<UGardenerHitFxRelay>()){Test(W,Relay->Accepted==5&&Relay->Rejected==0,TEXT("actual HitCase recipient receives 1+1+3 source visual impacts")); if(FParse::Param(FCommandLine::Get(),TEXT("GardenerOriginalWarning"))){Test(W,Relay->Warnings==3&&Relay->WarningRejected==0,TEXT("classic 902101/2/3 warning produced by attacker at 14/11/10 only"));}}Log(W,FString::Printf(TEXT("FINISH checks=%d failed=%d"),Checks,Fail));if(!FParse::Param(FCommandLine::Get(),TEXT("GardenerTrainingCombined"))||Fail)FPlatformMisc::RequestExitWithStatus(false,Fail?3:0);Smoke=false;return;}
+   if(Step>=6){if(auto* Relay=E->FindComponentByClass<UGardenerHitFxRelay>()){Test(W,Relay->Accepted==5&&Relay->Rejected==0,TEXT("actual HitCase recipient receives 1+1+3 source visual impacts")); if(FParse::Param(FCommandLine::Get(),TEXT("GardenerOriginalWarning"))){Test(W,Relay->Warnings==3&&Relay->WarningRejected==0,TEXT("classic 902101/2/3 warning produced by attacker at 14/11/10 only"));}
+     if (!FParse::Param(FCommandLine::Get(), TEXT("GardenerTrainingCombined")))
+     {
+      const auto Spawned = Relay->Pool;
+      E->Destroy();
+      Test(W, !Spawned.IsEmpty() && !Spawned.ContainsByPredicate([](const auto& Fx){ return IsValid(Fx); }),
+        TEXT("training reset destroys all pooled contact and warning actors"));
+     }
+    }
+    Log(W,FString::Printf(TEXT("FINISH checks=%d failed=%d"),Checks,Fail));if(!FParse::Param(FCommandLine::Get(),TEXT("GardenerTrainingCombined"))||Fail)FPlatformMisc::RequestExitWithStatus(false,Fail?3:0);Smoke=false;return;}
    if(Step%2==0&&Elapsed>=0.3f&&UntilIdle==0)Key=testSlot;
    if(Step%2==1&&Elapsed-SkillStarted>((!MovieDir.IsEmpty()&&testSlot==3)?2.0:1.35)){int Ms[]={90210101,90210201,90210303};Test(W,E->GetLastSourceMissile()==Ms[testSlot-1],TEXT("original cast from advancing game clock"));TArray<int32> Expected{801060,902114};if(testSlot>=2)Expected.Append(TArray<int32>{801060,902115});if(testSlot==3)Expected.Append(TArray<int32>{801025,902116,801025,902116,801035,902116});Test(W,E->TargetOps==Expected,TEXT("actual opposing Nanami: correct original complete hit/spell sequence; no fabricated HP"));Step++;}
   }else{if(PC->WasInputKeyJustPressed(EKeys::NumPadOne))Key=1;if(PC->WasInputKeyJustPressed(EKeys::NumPadTwo))Key=2;if(PC->WasInputKeyJustPressed(EKeys::NumPadThree))Key=3;}

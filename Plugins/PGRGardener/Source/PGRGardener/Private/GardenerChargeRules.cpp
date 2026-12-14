@@ -10,5 +10,6 @@ bool UGardenerChargeRules::LoadRules(){FString Text;if(!FFileHelper::LoadFileToS
  return Roots.Num()==4&&All.Num()==35;}
 FGardenChargeStep UGardenerChargeRules::Evaluate(int32 B,int32 Known,int32 Bits)const{FGardenChargeStep o;auto r=Roots.Find(B);if(!r)return o;o.State=EvalNode(*r,Known,Bits,o,0);if(o.State!=1){o.Events.Reset();o.Cast=0;}return o;}
 int32 UGardenerChargeRules::EvalNode(int32 Id,int32 Known,int32 Bits,FGardenChargeStep& Out,int32 Depth)const{auto N=All.Find(Id);if(!N||Depth>16)return -1;if(N->Type!=0){const bool seq=N->Type==2;for(int c:N->Children){int v=EvalNode(c,Known,Bits,Out,Depth+1);if((seq&&v!=1)||(!seq&&v!=0))return v;}return seq?1:0;}
- if(N->Slot>=0){int b=1<<N->Slot;if(!(Known&b))return -1;bool ok=((Bits&b)!=0)!=(N->Invert!=0);return ok?1:0;}
+ if(N->Slot>=32)return -1;
+ if(N->Slot>=0){uint32 b=1u<<N->Slot;if(!(Known&b))return -1;bool ok=((Bits&b)!=0)!=(N->Invert!=0);return ok?1:0;}
  if(N->Emit){Out.Events.Add(Id);if(N->Cast)Out.Cast=N->Cast;}return 1;}
