@@ -55,6 +55,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Orbs")
     FNanamiOrbState GetOrbState() const { return OrbState; }
 
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+    bool SetTrainingStock(ENanamiOrbColor Color, int32 Count);
+#endif
+
     // 返回训练场为普通二段预置的同色组大小，实际原作选组策略待验证。
     UFUNCTION(BlueprintPure, Category = "Orbs")
     int32 GetTrainingGroupSize(ENanamiOrbColor Color) const;

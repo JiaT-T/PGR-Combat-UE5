@@ -1,15 +1,29 @@
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Scripting/CombatScriptSubsystem.h"
 #include "TimerManager.h"
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+#include "UI/NanamiTrainingGM.h"
+#include "Animation/AnimInstance.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Character.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogPGRCombat, Log, All);
 
 namespace
 {
+    // Retain the training display debit until the original maximum is known.
+    constexpr float DodgeDisplayStep = 250.f / 1000.f;
+    constexpr double DodgeDepletedRecoveryDelay = 2.0;
+    constexpr double DodgeDisplayRecoveryPerSecond = 0.08;
+
     // 短黄在松手时确认，长按成立时仍走原有技能球规则。
     bool IsYellowTap(ECombatCommand Command, ECombatInputPhase Phase)
     {
@@ -37,12 +51,25 @@ void UCombatComponent::BeginPlay()
     Super::BeginPlay();
     bEndingPlay = false;
     Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
+    SetLife(GetMaxLife());
+    GetOwner()->OnTakeAnyDamage.AddUniqueDynamic(this, &ThisClass::OnOwnerDamaged);
+    if (APawn* Pawn = Cast<APawn>(GetOwner()))
+    {
+        Pawn->ReceiveControllerChangedDelegate.AddUniqueDynamic(this, &ThisClass::OnOwnerControllerChanged);
+        OnOwnerControllerChanged(Pawn, nullptr, Pawn->GetController());
+    }
 }
 
 // 关闭新的输入受理，并在组件离开世界前打断当前动作。
 void UCombatComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     bEndingPlay = true;
+    GetOwner()->OnTakeAnyDamage.RemoveDynamic(this, &ThisClass::OnOwnerDamaged);
+    if (APawn* Pawn = Cast<APawn>(GetOwner()))
+    {
+        Pawn->ReceiveControllerChangedDelegate.RemoveDynamic(this, &ThisClass::OnOwnerControllerChanged);
+        OnOwnerControllerChanged(Pawn, Pawn->GetController(), nullptr);
+    }
     ResetBasicPress();
     InterruptActiveAction();
     Super::EndPlay(Reason);
@@ -51,6 +78,10 @@ void UCombatComponent::EndPlay(const EEndPlayReason::Type Reason)
 // 按脚本选招，同类动作检查接续窗口，跨指令输入交给打断规则。
 ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombatInputPhase Phase, FVector WorldDirection)
 {
+    if (!bEndingPlay && Command == ECombatCommand::Dodge && Phase == ECombatInputPhase::Pressed)
+    {
+        OnDodgeInputPressed.Broadcast();
+    }
     UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     UCombatScriptSubsystem* Scripts = Game ? Game->GetSubsystem<UCombatScriptSubsystem>() : nullptr;
     if (bEndingPlay || !Scripts || !Motion)
@@ -166,7 +197,10 @@ ECombatInputResult UCombatComponent::BeginBasicPress(FName TapAction)
         return ECombatInputResult::Buffered;
     }
 
-    const bool bIdleLight = ActiveInstanceId == 0 && !TapAction.IsNone();
+    const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+    const bool bReserveStarsForHold = ActiveInstanceId == 0 && TapAction == TEXT("Attack61") && Form
+        && Form->CanStartAxeHeavy() && !Form->IsOverloadCharged();
+    const bool bIdleLight = ActiveInstanceId == 0 && !TapAction.IsNone() && !bReserveStarsForHold;
     if (bIdleLight)
     {
         const auto Result = StartAction(ECombatCommand::BasicAttack, TapAction, ECombatActionEvent::Chained);
@@ -198,6 +232,14 @@ ECombatInputResult UCombatComponent::ReleaseBasicPress()
     if (TapAction.IsNone())
     {
         return ECombatInputResult::Ignored;
+    }
+    if (ActiveInstanceId == 0 && TapAction == TEXT("Attack61"))
+    {
+        const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+        if (Form && Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe)
+        {
+            return StartAction(ECombatCommand::BasicAttack, TapAction, ECombatActionEvent::Chained);
+        }
     }
     if (!bAccepted)
     {
@@ -262,6 +304,140 @@ ECombatInputResult UCombatComponent::TryInterruptBasicAttack(ECombatCommand Comm
     return StartAction(Command, ActionId, ECombatActionEvent::Interrupted);
 }
 
+// 必杀播放期间锁定自身，普通动作直接让出，有专用窗口时读取实际游标。
+ECombatChainWindow UCombatComponent::GetUltimateInputWindow() const
+{
+    if (bEndingPlay || !Motion || !HasUltimateSP() || (ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::Ultimate))
+    {
+        return ECombatChainWindow::Closed;
+    }
+    return ActiveInstanceId != 0 && Motion->HasUltimateWindow()
+        ? Motion->GetUltimateWindow() : ECombatChainWindow::Chain;
+}
+
+// 只读检查窗口、脚本选招和实际播放配置，不提交或缓存输入。
+bool UCombatComponent::CanStartUltimate()
+{
+    if (GetUltimateInputWindow() != ECombatChainWindow::Chain)
+    {
+        return false;
+    }
+    UGameInstance* Game = GetWorld()->GetGameInstance();
+    UCombatScriptSubsystem* Scripts = Game ? Game->GetSubsystem<UCombatScriptSubsystem>() : nullptr;
+    const FName ActionId = Scripts ? Scripts->ResolveAction(this, ECombatCommand::Ultimate, ECombatInputPhase::Pressed) : NAME_None;
+    return !ActionId.IsNone() && Motion->CanPlayAction(ActionId, ECombatCommand::Ultimate);
+}
+
+// GM 与必杀结算都在这里写值，同值和未受理的请求不会触发界面更新。
+void UCombatComponent::SetLife(float Amount)
+{
+    if (!FMath::IsFinite(Amount)) return;
+    const float NewLife = FMath::Clamp(Amount, 0.f, GetMaxLife());
+    if (CurrentLife == NewLife) return;
+    CurrentLife = NewLife;
+    OnLifeChanged.Broadcast();
+}
+
+void UCombatComponent::RestoreLife(float Amount)
+{
+    if (FMath::IsFinite(Amount) && Amount > 0.f) SetLife(CurrentLife + Amount);
+}
+
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+bool UCombatComponent::TryTrainingAction(FName Action, FString& Message)
+{
+    auto* Character = Cast<ACharacter>(GetOwner());
+    if (bEndingPlay || !NanamiTrainingGM::IsAllowed(Character) || CurrentLife <= 0.f)
+    {
+        Message = TEXT("当前角色不可用，请检查生命值。");
+        return false;
+    }
+    auto* Anim = Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
+    const bool bReplay = ActiveInstanceId != 0 && ActiveInstanceId == ReplayableTrainingInstance
+        && ActiveActionId == Action && BufferedActionId.IsNone() && !IsActionLocked();
+    if (!bReplay && (ActiveInstanceId || (Anim && Anim->IsAnyMontagePlaying())))
+    {
+        Message = TEXT("角色正在执行动作，结束后可再次播放。");
+        return false;
+    }
+    const auto* Form = Character->FindComponentByClass<UNanamiFormComponent>();
+    const bool bAxe = Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe;
+    for (const auto& Skill : NanamiTrainingGM::GetSkills())
+    {
+        if (Action != Skill.Action || !NanamiTrainingGM::IsConfigured(Skill, Motion, bAxe)) continue;
+        if (Action == TEXT("Attack99") && !Form->CanStartAxeHeavy())
+        {
+            Message = TEXT("重击需要至少 100 星芒或 100 超量。");
+            return false;
+        }
+        const FVector Direction = Action == TEXT("DodgeTravel") ? Character->GetActorForwardVector() : FVector::ZeroVector;
+        if (StartAction(Skill.Command, Action, ECombatActionEvent::Interrupted, Direction) == ECombatInputResult::Started)
+        {
+            // Only an unlocked sword combo started by this panel can be restarted
+            // early. StartAction settles its previous instance before broadcasting Started.
+            const bool bAllowReplay = !bAxe && Skill.Command == ECombatCommand::BasicAttack && !IsActionLocked();
+            ReplayableTrainingInstance = bAllowReplay && ActiveActionId == Action ? ActiveInstanceId : 0;
+            Message = FString::Printf(TEXT("%s %s · %s%s"), bReplay ? TEXT("已重播") : TEXT("已起播"), Skill.Label,
+                *Action.ToString(), ReplayableTrainingInstance ? TEXT("（可点按重播）") : TEXT(""));
+            return true;
+        }
+        Message = TEXT("战斗组件拒绝了本次播放。");
+        return false;
+    }
+    Message = TEXT("当前形态没有可播放的此项技能。");
+    return false;
+}
+#endif
+
+void UCombatComponent::OnOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType*, AController*, AActor*)
+{
+    if (DamagedActor == GetOwner() && FMath::IsFinite(Damage) && Damage > 0.f) SetLife(CurrentLife - Damage);
+}
+
+void UCombatComponent::OnOwnerControllerChanged(APawn* Pawn, AController*, AController* NewController)
+{
+    if (Pawn != GetOwner()) return;
+    if (AController* Previous = DamageSourceController.Get())
+        Previous->OnInstigatedAnyDamage.RemoveDynamic(this, &ThisClass::OnOwnerInflictedDamage);
+    DamageSourceController = NewController;
+    if (NewController)
+        NewController->OnInstigatedAnyDamage.AddUniqueDynamic(this, &ThisClass::OnOwnerInflictedDamage);
+}
+
+void UCombatComponent::OnOwnerInflictedDamage(float Damage, const UDamageType*, AActor* DamagedActor, AActor* DamageCauser)
+{
+    if (!FMath::IsFinite(Damage) || Damage <= 0.f || !DamagedActor || DamagedActor == GetOwner() ||
+        DamageCauser != GetOwner() || ActiveCommand != ECombatCommand::BasicAttack ||
+        ActiveInstanceId == 0 || LastBasicSPEarnedInstance == ActiveInstanceId ||
+        !GetOwner()->FindComponentByClass<UNanamiFormComponent>()) return;
+
+    static const TSet<FName> BasicActions = {TEXT("Attack01"), TEXT("Attack02"), TEXT("Attack03"), TEXT("Attack04"),
+        TEXT("Attack61"), TEXT("Attack62"), TEXT("Attack63"), TEXT("Attack64")};
+    if (!BasicActions.Contains(ActiveActionId)) return;
+#if !UE_BUILD_SHIPPING
+    if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>(); Form && Form->IsStudyAxeCommonHitSuppressed(ActiveInstanceId)) return;
+#endif
+    LastBasicSPEarnedInstance = ActiveInstanceId;
+    AddUltimateSP(1);
+}
+
+void UCombatComponent::AddUltimateSP(int32 Amount)
+{
+    if (Amount > 0 && UltimateSP < UltimateSPCost)
+        SetUltimateSP(UltimateSP + FMath::Min(Amount, UltimateSPCost - UltimateSP));
+}
+
+void UCombatComponent::SetUltimateSP(int32 NewSP)
+{
+    NewSP = FMath::Clamp(NewSP, 0, UltimateSPCost);
+    if (UltimateSP != NewSP)
+    {
+        UE_LOG(LogPGRCombat, Display, TEXT("Ultimate SP %d -> %d (cost %d)"), UltimateSP, NewSP, UltimateSPCost);
+        UltimateSP = NewSP;
+        OnUltimateSPChanged.Broadcast();
+    }
+}
+
 // 待机和普通动作按下即开大，受保护动作只在其 Ability 授权的区间内让出。
 ECombatInputResult UCombatComponent::SubmitUltimate(FName ActionId)
 {
@@ -269,32 +445,51 @@ ECombatInputResult UCombatComponent::SubmitUltimate(FName ActionId)
     {
         return ECombatInputResult::Ignored;
     }
-    if (ActiveInstanceId == 0)
+    switch (GetUltimateInputWindow())
     {
-        return StartAction(ECombatCommand::Ultimate, ActionId, ECombatActionEvent::Completed);
-    }
-    if (ActiveCommand != ECombatCommand::Ultimate)
-    {
-        // 普通输入的完整播放标记独立于必杀打断权，由来源 Ability 决定何时让出。
-        if (!Motion->HasUltimateWindow())
+    case ECombatChainWindow::Buffer:
+        return BufferInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed, ActionId, true);
+    case ECombatChainWindow::Chain:
+        if (ActiveInstanceId == 0)
         {
-            return StartAction(ECombatCommand::Ultimate, ActionId, ECombatActionEvent::Interrupted);
+            return StartAction(ECombatCommand::Ultimate, ActionId, ECombatActionEvent::Completed);
         }
-        switch (Motion->GetUltimateWindow())
-        {
-        case ECombatChainWindow::Buffer:
-            return BufferInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed, ActionId, true);
-        case ECombatChainWindow::Chain:
-            return StartAction(ECombatCommand::Ultimate, ActionId, ECombatActionEvent::Chained);
-        default:
-            break;
-        }
+        return StartAction(ECombatCommand::Ultimate, ActionId,
+            Motion->HasUltimateWindow() ? ECombatActionEvent::Chained : ECombatActionEvent::Interrupted);
+    default:
+        break;
     }
     NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
     return ECombatInputResult::Rejected;
 }
 
 // 接受待机闪避，或在当前动作的窗口内暂存或启动一次闪避。
+float UCombatComponent::GetDodgeDisplayFraction() const
+{
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : LastDodgeDisplaySpend;
+    const double Delay = DodgeDisplayAfterSpend <= 0.f ? DodgeDepletedRecoveryDelay : 0.0;
+    const double Restore = FMath::Max(0.0, Now - LastDodgeDisplaySpend - Delay) * DodgeDisplayRecoveryPerSecond;
+    return FMath::Clamp(DodgeDisplayAfterSpend + static_cast<float>(Restore), 0.f, 1.f);
+}
+
+bool UCombatComponent::IsDodgeDisplayDepleted() const
+{
+    return DodgeDisplayAfterSpend <= 0.f && GetWorld()
+        && GetWorld()->GetTimeSeconds() - LastDodgeDisplaySpend < DodgeDepletedRecoveryDelay;
+}
+
+void UCombatComponent::CommitDodgeDisplaySpend()
+{
+    const float Current = GetDodgeDisplayFraction();
+    if (Current <= KINDA_SMALL_NUMBER)
+    {
+        return;
+    }
+    const float Remaining = Current - DodgeDisplayStep;
+    DodgeDisplayAfterSpend = Remaining > KINDA_SMALL_NUMBER ? Remaining : 0.f;
+    LastDodgeDisplaySpend = GetWorld()->GetTimeSeconds();
+}
+
 ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& Direction)
 {
     if (ActionId.IsNone())
@@ -321,6 +516,15 @@ ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& 
 ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName ActionId, ECombatActionEvent PreviousEvent,
     const FVector& Direction)
 {
+    if (ActionId == TEXT("Attack99"))
+    {
+        const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+        if (!Form || !Form->CanStartAxeHeavy())
+        {
+            NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
+            return ECombatInputResult::Rejected;
+        }
+    }
     const int64 PreviousInstanceId = ActiveInstanceId;
     const FName PreviousActionId = ActiveActionId;
     const bool bPreserveBasicHold = PreviousInstanceId != 0 && PreviousEvent == ECombatActionEvent::Chained
@@ -355,6 +559,14 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
     // 旧动作的监听者可能打断新实例，起手通知仅发给当前实例。
     if (ActiveInstanceId == InstanceId)
     {
+        if (Command == ECombatCommand::Ultimate)
+        {
+            SetUltimateSP(UltimateSP - UltimateSPCost);
+        }
+        if (Command == ECombatCommand::Dodge && GetOwner()->FindComponentByClass<UNanamiFormComponent>())
+        {
+            CommitDodgeDisplaySpend();
+        }
         NotifyAction(ActionId, InstanceId, ECombatActionEvent::Started);
     }
     return ECombatInputResult::Started;
@@ -409,10 +621,24 @@ bool UCombatComponent::ConsumeBufferedInput(ECombatActionEvent PreviousEvent)
     {
         return false;
     }
+    // 缓存不预扣，等待期间能量可能改变，实际起播前再核对一次。
+    if (Command == ECombatCommand::Ultimate && !HasUltimateSP())
+    {
+        NotifyAction(CurrentAction, 0, ECombatActionEvent::Rejected);
+        return false;
+    }
     return StartAction(Command, CurrentAction, PreviousEvent, Direction) == ECombatInputResult::Started;
 }
 
 // 起播新招、取消输入或结束实例时撤销旧招的缓冲。
+void UCombatComponent::CancelBufferedYellowHold()
+{
+    if (BufferedCommand == ECombatCommand::YellowOrb && BufferedPhase == ECombatInputPhase::Held)
+    {
+        ClearBufferedInput();
+    }
+}
+
 void UCombatComponent::ClearBufferedInput()
 {
     BufferedActionId = NAME_None;
