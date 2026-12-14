@@ -5,8 +5,29 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "GameFramework/Actor.h"
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+#include "GameFramework/Pawn.h"
+#include "UI/NanamiTrainingGM.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogNanamiOrbs, Log, All);
+
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+bool UNanamiOrbComponent::SetTrainingStock(ENanamiOrbColor Color, int32 Count)
+{
+    if (!NanamiTrainingGM::IsAllowed(Cast<APawn>(GetOwner()))
+        || (Color != ENanamiOrbColor::Red && Color != ENanamiOrbColor::Blue)) return false;
+
+    const bool bRed = Color == ENanamiOrbColor::Red;
+    int32& Stock = bRed ? OrbState.RedStock : OrbState.BlueStock;
+    const int32 Other = bRed ? OrbState.BlueStock : OrbState.RedStock;
+    const int32 NewStock = FMath::Clamp(Count, 0, MaxStock - Other);
+    if (Stock == NewStock) return false;
+    Stock = NewStock;
+    OnOrbStateChanged.Broadcast(OrbState);
+    return true;
+}
+#endif
 
 // 读取本角色的训练预设，保留战斗组件以校验每次资源提交的实例。
 void UNanamiOrbComponent::BeginPlay()
@@ -91,6 +112,11 @@ void UNanamiOrbComponent::ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color
             constexpr float StarlightByPing[] = {0.f, 15.f, 30.f, 50.f};
             Form->AddStarlight(StarlightByPing[EffectivePings]);
         }
+    }
+    if (SpentOrbs > 0 && EffectivePings > 0)
+    {
+        constexpr int32 EnergyByPing[] = {0, 3, 7, 12};
+        Combat->AddUltimateSP(EnergyByPing[EffectivePings]);
     }
     OrbState.Stars -= SpentStars;
     // 使用亮星结算二段时，两色同时获得续段，或在最后一星耗尽时一起回退。

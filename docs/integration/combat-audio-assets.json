@@ -1,0 +1,26 @@
+[
+  {
+    "action": "Attack51",
+    "skill": 130837,
+    "event": "OnSkill",
+    "language": "zh",
+    "cue": 254071,
+    "wave": 70,
+    "asset": "/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_01.SW_v_QiShiMX_053_01",
+    "channels": 1,
+    "sample_rate": 48000,
+    "loop": false
+  },
+  {
+    "action": "Attack52",
+    "skill": 130836,
+    "event": "OnSkill",
+    "language": "zh",
+    "cue": 254072,
+    "wave": 71,
+    "asset": "/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_02.SW_v_QiShiMX_053_02",
+    "channels": 1,
+    "sample_rate": 48000,
+    "loop": false
+  }
+]
