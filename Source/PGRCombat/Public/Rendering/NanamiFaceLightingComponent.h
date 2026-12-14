@@ -4,23 +4,40 @@
 #include "NanamiFaceLightingComponent.generated.h"
 
 class USkeletalMeshComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
-// 将七实脸部材质所需的两个世界空间面轴写入角色网格。
 UCLASS(ClassGroup=(Rendering), meta=(BlueprintSpawnableComponent))
 class PGRCOMBAT_API UNanamiFaceLightingComponent : public UActorComponent
 {
     GENERATED_BODY()
 
-protected:
-    // 在角色出场时订阅本帧骨骼姿态已完成的通知。
-    virtual void BeginPlay() override;
+public:
+    UNanamiFaceLightingComponent();
 
-    // 在角色离场时解除姿态订阅。
+protected:
+    virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-    // 从已更新的头骨旋转生成两个单位面轴并一次提交到材质。
     void UpdateFaceAxes();
+    void CreateFringeLayers(USkeletalMeshComponent& Mesh);
+
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> FringeDepthMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> FaceReceiverMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> EyeReceiverMaterial;
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMeshComponent> FringeDepthMesh;
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMeshComponent> FaceReceiverMesh;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> EyeReceiver;
+    float EyeThroughWeight = .27f;
+    int32 ClosedEyeCurveCount = 0;
+    FName EyeCloseCurves[11];
 
     TWeakObjectPtr<USkeletalMeshComponent> RenderMesh;
     FDelegateHandle PoseHandle;

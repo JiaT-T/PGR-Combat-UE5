@@ -9,5 +9,6 @@ public class PGRCombatTarget : TargetRules
         DefaultBuildSettings = BuildSettingsVersion.V7;
         IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
         ExtraModuleNames.Add("PGRCombat");
+        ExtraModuleNames.Add("GardenerTarget");
     }
 }
