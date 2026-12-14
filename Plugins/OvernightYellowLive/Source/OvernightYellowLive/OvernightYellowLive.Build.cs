@@ -1,0 +1,1 @@
+using UnrealBuildTool; public class OvernightYellowLive : ModuleRules { public OvernightYellowLive(ReadOnlyTargetRules t):base(t){PCHUsage=PCHUsageMode.UseExplicitOrSharedPCHs;PrivateDependencyModuleNames.AddRange(new string[]{"Core","CoreUObject","Engine","Renderer","RenderCore","RHI","Projects","ProceduralMeshComponent"});}}

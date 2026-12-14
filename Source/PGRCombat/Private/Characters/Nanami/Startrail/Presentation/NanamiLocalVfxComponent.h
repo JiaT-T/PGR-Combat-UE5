@@ -41,6 +41,7 @@ private:
     UPROPERTY(Config)
     FFilePath Attack99CameraFile;
 
+    TMap<FString, int32> SourceQueues;
     FString DataPath(const FString& Filename) const;
     void OnMontageStarted(const FCombatMontagePlayback& Playback);
     TWeakObjectPtr<UCombatMotionComponent> Motion;

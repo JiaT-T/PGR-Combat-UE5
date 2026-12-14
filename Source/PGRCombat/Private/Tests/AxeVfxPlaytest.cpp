@@ -272,7 +272,15 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
         case 11: if(A==TEXT("Attack99")){key(EKeys::J,false);next();} break;
         case 12: if(T-At>1.9&&A.IsNone()){key(EKeys::Three,true);next();} break;
         case 13: if(A==TEXT("YellowAxeToSword")){key(EKeys::Three,false);next();} else if(T-At>.06){key(EKeys::Three,false);next();} break;
-        case 14: if(T-At>1.7&&A.IsNone()&&F->GetWeaponForm()==ENanamiWeaponForm::SwordShield){key(EKeys::Three,true);next();} break;
+        case 14:
+            if (T - At > 1.7 && A.IsNone() && F->GetWeaponForm() == ENanamiWeaponForm::SwordShield)
+            {
+                // Attack99 spent the training stars. Fund the next independent VFX sample.
+                F->AddStarlight(100.f);
+                key(EKeys::Three, true);
+                next();
+            }
+            break;
         case 15: if(A==TEXT("YellowHold")){next();} break;
         case 16: if(T-At>3.25){key(EKeys::Three,false);next();} break;
         case 17: if(T-At>1.6&&A.IsNone()){UE_LOG(LogTemp,Display,TEXT("PGR_VFX_E2E_DONE frames=%d"),Shot);return true;} break;
@@ -311,12 +319,36 @@ bool FPGRUltVfxPlaytest::RunTest(const FString& Params)
         }
         switch(Stage)
         {
-        case 0: if(T>.70){key(EKeys::R,true);next();}break;
-        case 1: if(A==TEXT("Attack51")){key(EKeys::R,false);next();}break;
+        case 0:
+            if (T > .70)
+            {
+                C->SetUltimateSP(79);
+                TestFalse(TEXT("Ultimate unavailable below cost"), C->CanStartUltimate());
+                TestTrue(TEXT("Reject early input"), C->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected);
+                TestEqual(TEXT("Rejection preserves SP"), C->GetUltimateSP(), 79);
+                C->SetUltimateSP(80);
+                TestTrue(TEXT("Ultimate available at cost"), C->CanStartUltimate());
+                key(EKeys::R, true);
+                next();
+            }
+            break;
+        case 1: if(A==TEXT("Attack51")){TestEqual(TEXT("Ultimate spent SP"), C->GetUltimateSP(), 0);key(EKeys::R,false);next();}break;
         case 2: if(T-At>7&&A.IsNone()){key(EKeys::Three,true);next();}break;
         case 3: if(T-At>.06){key(EKeys::Three,false);next();}break;
-        case 4: if(T-At>1.2&&A.IsNone()&&F->GetWeaponForm()==ENanamiWeaponForm::ShieldAxe){key(EKeys::R,true);next();}break;
-        case 5: if(A==TEXT("Attack52")){key(EKeys::R,false);next();}break;
+        case 4:
+            if (T - At > 1.2 && A.IsNone() && F->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe)
+            {
+                C->SetUltimateSP(79);
+                TestFalse(TEXT("Ultimate unavailable below cost"), C->CanStartUltimate());
+                TestTrue(TEXT("Reject early input"), C->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected);
+                TestEqual(TEXT("Rejection preserves SP"), C->GetUltimateSP(), 79);
+                C->SetUltimateSP(80);
+                TestTrue(TEXT("Ultimate available at cost"), C->CanStartUltimate());
+                key(EKeys::R, true);
+                next();
+            }
+            break;
+        case 5: if(A==TEXT("Attack52")){TestEqual(TEXT("Ultimate spent SP"), C->GetUltimateSP(), 0);key(EKeys::R,false);next();}break;
         case 6: if(T-At>7&&A.IsNone()){UE_LOG(LogTemp,Display,TEXT("PGR_ULT_VFX_DONE frames=%d"),Shot);return true;}break;
         }
         return false;
@@ -324,4 +356,3 @@ bool FPGRUltVfxPlaytest::RunTest(const FString& Params)
     return true;
 }
 #endif
-
