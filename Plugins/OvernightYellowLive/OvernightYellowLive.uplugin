@@ -1,0 +1,21 @@
+{
+ "FileVersion": 3,
+ "Version": 1,
+ "VersionName": "1.0",
+ "FriendlyName": "Isolated Nanami source coverage diagnostic",
+ "CanContainContent": false,
+ "EnabledByDefault": true,
+ "Modules": [
+  {
+   "Name": "OvernightYellowLive",
+   "Type": "Runtime",
+   "LoadingPhase": "PostConfigInit"
+  }
+ ],
+ "Plugins": [
+  {
+   "Name": "ProceduralMeshComponent",
+   "Enabled": true
+  }
+ ]
+}

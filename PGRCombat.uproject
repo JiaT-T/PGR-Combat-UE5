@@ -8,6 +8,11 @@
             "Name": "PGRCombat",
             "Type": "Runtime",
             "LoadingPhase": "Default"
+        },
+        {
+            "Name": "GardenerTarget",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
         }
     ],
     "Plugins": [
@@ -26,12 +31,28 @@
         {
             "Name": "ModelContextProtocol",
             "Enabled": true,
-            "TargetAllowList": [ "Editor" ]
+            "TargetAllowList": [
+                "Editor"
+            ]
         },
         {
             "Name": "EditorToolset",
             "Enabled": true,
-            "TargetAllowList": [ "Editor" ]
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "OvernightYellowLive",
+            "Enabled": true
+        },
+        {
+            "Name": "PGRGardener",
+            "Enabled": true
+        },
+        {
+            "Name": "NativeGardenerTree",
+            "Enabled": true
         }
     ]
 }

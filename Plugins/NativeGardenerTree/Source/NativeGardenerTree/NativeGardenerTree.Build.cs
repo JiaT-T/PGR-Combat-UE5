@@ -1,0 +1,1 @@
+using UnrealBuildTool;public class NativeGardenerTree:ModuleRules{public NativeGardenerTree(ReadOnlyTargetRules T):base(T){PCHUsage=PCHUsageMode.UseExplicitOrSharedPCHs;PublicDependencyModuleNames.AddRange(new[]{"Core","CoreUObject","Engine","AIModule","PGRGardener"});}}
