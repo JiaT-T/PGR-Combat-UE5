@@ -1,6 +1,7 @@
 #include "Modules/ModuleManager.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/PackageName.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Engine/GameViewportClient.h"
@@ -68,7 +69,9 @@ class FYLive: public IModuleInterface {
  void ReleaseSuppressed(){if(PriorCut.IsValid()&&HeldCut)PriorCut->SetRenderInMainPass(true);if(PriorExtra.IsValid()&&HeldExtra)PriorExtra->SetRenderInMainPass(true);PriorCut.Reset();PriorExtra.Reset();HeldCut=HeldExtra=false;}
  void SetInactive(){ReleaseSuppressed();if(Primed&&Proxy.IsValid())Proxy->SetVisibility(false);Primed=false;if(Active){Send(FBatch());Active=false;UE_LOG(LogTemp,Display,TEXT("YELLOW_LIVE_END"));}}
  void Collect(UWorld* world,ELevelTick,float){
-  if(!world||!world->IsGameWorld()||!world->GetGameViewport()||!world->GetGameViewport()->Viewport)return;auto* pc=world->GetFirstPlayerController();if(!pc||!pc->PlayerCameraManager||!pc->GetPawn())return;APawn* pawn=pc->GetPawn();if(!pawn->IsLocallyControlled())return;
+  if(!world||!world->IsGameWorld()||!world->GetGameViewport()||!world->GetGameViewport()->Viewport)return;auto* pc=world->GetFirstPlayerController();
+  if(!pc||!pc->PlayerCameraManager||!pc->GetPawn()||!pc->GetPawn()->IsLocallyControlled()){SetInactive();return;}
+  APawn* pawn=pc->GetPawn();
   const FIntPoint sz=world->GetGameViewport()->Viewport->GetSizeXY();if(sz.X<32||sz.Y<32)return;
   TInlineComponentArray<UProceduralMeshComponent*> cs(pawn);UProceduralMeshComponent* cut=nullptr;UProceduralMeshComponent* extra=nullptr;int32 count=0;
   for(auto* c:cs){if(!IsValid(c)||c==Proxy.Get()||c->bHiddenInGame)continue;
@@ -77,7 +80,7 @@ class FYLive: public IModuleInterface {
   }
   if(count!=1){SetInactive();return;}
   if((PriorCut.IsValid()&&PriorCut.Get()!=cut)||(PriorExtra.IsValid()&&extra&&PriorExtra.Get()!=extra))SetInactive();
-  if(!Mat.IsValid()){Mat=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/OvernightPicture/Yellow/M_ResolvedSlab.M_ResolvedSlab"));Map=LoadObject<UTexture2D>(nullptr,TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Main.T_Exact_L11_Main"));Cut=LoadObject<UTexture2D>(nullptr,TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Dissolve.T_Exact_L11_Dissolve"));}
+  if(!Mat.IsValid() || !Map.IsValid() || !Cut.IsValid()){Mat=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/OvernightPicture/Yellow/M_ResolvedSlab.M_ResolvedSlab"));Map=LoadObject<UTexture2D>(nullptr,TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Main.T_Exact_L11_Main"));Cut=LoadObject<UTexture2D>(nullptr,TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Dissolve.T_Exact_L11_Dissolve"));}
   if(!Mat.IsValid()||!Map.IsValid()||!Cut.IsValid()||!Map->GetResource()||!Cut->GetResource()||!Map->GetResource()->TextureRHI||!Cut->GetResource()->TextureRHI){SetInactive();return;}
   if(Owner.Get()!=pawn||!Proxy.IsValid()||!RTarget.IsValid()||RTarget->SizeX!=sz.X||RTarget->SizeY!=sz.Y){
    if(Proxy.IsValid()){Proxy->DestroyComponent();}auto* p=NewObject<UProceduralMeshComponent>(pawn,TEXT("OvernightResolvedGoldSaw"));p->SetCollisionEnabled(ECollisionEnabled::NoCollision);p->SetCastShadow(false);p->SetMobility(EComponentMobility::Movable);pawn->AddInstanceComponent(p);p->RegisterComponent();Proxy=p;Owner=pawn;TArray<FVector> vs={{50,-700,-700},{50,700,-700},{50,700,700},{50,-700,700}};TArray<int32> ix={0,1,2,0,2,3};p->CreateMeshSection(0,vs,ix,{},{},{},{},false);
@@ -111,7 +114,11 @@ class FYLive: public IModuleInterface {
   auto* cp=G.AllocParameters<FYCopyPS::FParameters>();cp->SourceSize=sz;cp->TargetSize=Render.Extent;cp->Resolved=res;cp->RenderTargets[0]=FRenderTargetBinding(ext,ERenderTargetLoadAction::ENoAction);TShaderMapRef<FYCopyPS> cpShader(sm);FPixelShaderUtils::AddFullscreenPass(G,sm,RDG_EVENT_NAME("YellowLive.RestoreSourceY"),cpShader,cp,FIntRect(FIntPoint::ZeroValue,Render.Extent));G.UseExternalAccessMode(ext,ERHIAccess::SRVMask);
  }
 public:
- void StartupModule() override {auto plugin=IPluginManager::Get().FindPlugin(TEXT("OvernightYellowLive"));AddShaderSourceDirectoryMapping(TEXT("/OvernightYellowLive"),plugin->GetBaseDir()/TEXT("Shaders"));if(!FParse::Param(FCommandLine::Get(),TEXT("YellowSourceCoverage")))return;Samples=FParse::Param(FCommandLine::Get(),TEXT("YellowSingleSample"))?1:2;Init=FCoreDelegates::GetOnPostEngineInit().AddLambda([this](){Tick=FWorldDelegates::OnWorldPostActorTick.AddRaw(this,&FYLive::Collect);Draw=GetRendererModule().RegisterPostOpaqueRenderDelegate(FPostOpaqueRenderDelegate::CreateRaw(this,&FYLive::Pass));});}
+ void StartupModule() override {auto plugin=IPluginManager::Get().FindPlugin(TEXT("OvernightYellowLive"));AddShaderSourceDirectoryMapping(TEXT("/OvernightYellowLive"),plugin->GetBaseDir()/TEXT("Shaders"));if(!FParse::Param(FCommandLine::Get(),TEXT("YellowSourceCoverage")))return;Samples=FParse::Param(FCommandLine::Get(),TEXT("YellowSingleSample"))?1:2;Init=FCoreDelegates::GetOnPostEngineInit().AddLambda([this](){
+  if (GUsingNullRHI || !FPackageName::DoesPackageExist(TEXT("/Game/OvernightPicture/Yellow/M_ResolvedSlab"))
+      || !FPackageName::DoesPackageExist(TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Main"))
+      || !FPackageName::DoesPackageExist(TEXT("/Game/OvernightPicture/Yellow/T_Exact_L11_Dissolve"))) return;
+  Tick=FWorldDelegates::OnWorldPostActorTick.AddRaw(this,&FYLive::Collect);Draw=GetRendererModule().RegisterPostOpaqueRenderDelegate(FPostOpaqueRenderDelegate::CreateRaw(this,&FYLive::Pass));});}
  void ShutdownModule() override {if(Init.IsValid())FCoreDelegates::GetOnPostEngineInit().Remove(Init);if(Tick.IsValid())FWorldDelegates::OnWorldPostActorTick.Remove(Tick);if(Draw.IsValid()&&FModuleManager::Get().IsModuleLoaded(TEXT("Renderer")))GetRendererModule().RemovePostOpaqueRenderDelegate(Draw);if(Draw.IsValid())FlushRenderingCommands();}
 };
 IMPLEMENT_MODULE(FYLive,OvernightYellowLive)
