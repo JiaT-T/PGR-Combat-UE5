@@ -17,6 +17,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/PackageName.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/MemoryReader.h"
 
@@ -38,10 +39,31 @@ namespace
         static const bool Enabled = FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02OriginalGlow"));
         return Enabled;
     }
+    FString OriginalAttack02Path()
+    {
+        return FPaths::Combine(FPaths::ProjectContentDir(), UsesOvernightOriginalGlow()
+            ? TEXT("OvernightPicture/Attack02Linear/Attack02_SourceGlow.pgrfx")
+            : TEXT("OvernightPicture/Attack02Linear/Attack02_Source.pgrfx"));
+    }
+
     bool UsesOvernightAttack02(const FString& Clip)
     {
-        static const bool bEnabled = FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02Original"));
-        return (bEnabled || UsesOvernightOriginalGlow()) && Clip == TEXT("Attack02");
+        static const bool bEnabled = []()
+        {
+            if (!UsesOvernightOriginalGlow() && !FParse::Param(FCommandLine::Get(), TEXT("OvernightAttack02Original"))) return false;
+            if (!FPaths::FileExists(OriginalAttack02Path())) return false;
+            for (int32 Group : {1, 2})
+            {
+                for (const TCHAR* Layer : {TEXT("An"), TEXT("An1"), TEXT("Star"), TEXT("Glow")})
+                {
+                    if (!UsesOvernightOriginalGlow() && FCString::Strcmp(Layer, TEXT("Glow")) == 0) continue;
+                    if (!FPackageName::DoesPackageExist(FString::Printf(
+                        TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_G%d_%s"), Group, Layer))) return false;
+                }
+            }
+            return true;
+        }();
+        return bEnabled && Clip == TEXT("Attack02");
     }
 
     bool IsOvernightAttack02Layer(const FString& Layer)
@@ -202,8 +224,18 @@ bool UNanamiLocalVfxComponent::ReadCues()
 {
     TArray<FString> Lines;
     const TCHAR* CueFile = FParse::Param(FCommandLine::Get(), TEXT("AxeBaseVfx")) ? TEXT("cues-base.csv") : TEXT("cues.csv");
-    if (FParse::Param(FCommandLine::Get(),TEXT("S03OriginalAnchors"))) CueFile=FParse::Param(FCommandLine::Get(),TEXT("AxeBaseVfx"))?TEXT("s03-cues-base.csv"):TEXT("s03-cues.csv");
-    if (FParse::Param(FCommandLine::Get(),TEXT("S03OriginalSolids"))) CueFile=FParse::Param(FCommandLine::Get(),TEXT("AxeBaseVfx"))?TEXT("s03-full-cues-base.csv"):TEXT("s03-full-cues.csv");
+    // These tables cover every action. Keep the normal one when the local capture is absent.
+    const bool bSolids = FParse::Param(FCommandLine::Get(), TEXT("S03OriginalSolids"));
+    if (bSolids || FParse::Param(FCommandLine::Get(), TEXT("S03OriginalAnchors")))
+    {
+        const bool bBase = FParse::Param(FCommandLine::Get(), TEXT("AxeBaseVfx"));
+        const TCHAR* Candidate = bSolids ? (bBase ? TEXT("s03-full-cues-base.csv") : TEXT("s03-full-cues.csv"))
+            : (bBase ? TEXT("s03-cues-base.csv") : TEXT("s03-cues.csv"));
+        if (FPaths::FileExists(DataPath(Candidate)) && FPaths::FileExists(DataPath(TEXT("Attack03_SourceShield.pgrfx")))
+            && FPaths::FileExists(DataPath(TEXT("Attack03_SourceAir.pgrfx"))) && FPaths::FileExists(DataPath(TEXT("Attack03_SourceBlade.pgrfx")))
+            && (!bSolids || FPaths::FileExists(DataPath(TEXT("Attack03_SourceHeld.pgrfx")))))
+            CueFile = Candidate;
+    }
     if (!FFileHelper::LoadFileToStringArray(Lines, *DataPath(CueFile)))
     {
         return false;
@@ -237,7 +269,7 @@ const UNanamiLocalVfxComponent::FClip* UNanamiLocalVfxComponent::GetClip(const F
     }
     TUniquePtr<FClip> Clip = MakeUnique<FClip>();
     const FString ClipFile = UsesOvernightAttack02(ClipName)
-        ? FPaths::Combine(FPaths::ProjectContentDir(), UsesOvernightOriginalGlow() ? TEXT("OvernightPicture/Attack02Linear/Attack02_SourceGlow.pgrfx") : TEXT("OvernightPicture/Attack02Linear/Attack02_Source.pgrfx"))
+        ? OriginalAttack02Path()
         : DataPath(ClipName + TEXT(".pgrfx"));
     if (!FFileHelper::LoadFileToArray(Clip->Bytes, *ClipFile) || Clip->Bytes.Num() < 12)
     {

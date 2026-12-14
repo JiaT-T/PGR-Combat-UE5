@@ -1,5 +1,5 @@
 #include "Camera/TrainingPlayerController.h"
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && __has_include("Tests/Study/NanamiOriginalSPStudy.h")
 #include "Tests/Study/NanamiOriginalSPStudy.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -144,7 +144,7 @@ void ATrainingPlayerController::HideHUDPointer()
 void ATrainingPlayerController::OnPossess(APawn* InPawn)
 {
     Super::OnPossess(InPawn);
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && __has_include("Tests/Study/NanamiOriginalSPStudy.h")
     if (InPawn && InPawn->GetClass()->GetFName() == TEXT("BP_NanamiEquipped_C") && FParse::Param(FCommandLine::Get(),TEXT("PGRStudyPassiveRewards")))
     {
         auto* Study=InPawn->FindComponentByClass<UNanamiOriginalSPStudy>();
