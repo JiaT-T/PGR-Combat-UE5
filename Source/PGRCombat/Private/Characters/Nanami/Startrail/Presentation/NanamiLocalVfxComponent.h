@@ -43,6 +43,10 @@ private:
     UPROPERTY(Config)
     FFilePath Attack42CameraFile;
 
+    // Training preset only. The project has no progression system for passive 1608040.
+    UPROPERTY(Config)
+    bool bTrainingYellowLeap = false;
+
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInterface> Sword04FlashMaterial;
 

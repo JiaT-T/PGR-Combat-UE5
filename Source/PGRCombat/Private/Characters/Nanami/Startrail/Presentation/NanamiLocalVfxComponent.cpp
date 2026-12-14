@@ -38,6 +38,8 @@ namespace
     // Attack99_* asset names in the cue table still hold the original Atk42 meshes.
     constexpr TCHAR Axe42Fuzi[] = TEXT("Attack99_Axe");
     constexpr TCHAR AxeWeapon[] = TEXT("AttackAxe_Weapon01");
+    constexpr TCHAR LeapOut[] = TEXT("Attack31_Leap");
+    constexpr TCHAR LeapBack[] = TEXT("Attack32_Leap");
     constexpr TCHAR YellowExit[] = TEXT("Attack48_Boom");
     const FVector Axe42Pivot(-107.1, 0., 0.); // Atk42Fuzi/DG01
 
@@ -241,7 +243,7 @@ void UNanamiLocalVfxComponent::InitializeComponent()
             // In uncooked -game sessions the whole swing can finish before its first shader map arrives.
             if (FApp::CanEverRender())
             {
-                for (const TCHAR* Name : {Axe42Fuzi, YellowExit})
+                for (const TCHAR* Name : {Axe42Fuzi, LeapOut, LeapBack, YellowExit})
                 {
                     const FClip* Clip = GetClip(Name);
                     if (!Clip) continue;
@@ -403,6 +405,9 @@ bool UNanamiLocalVfxComponent::ReadCues()
     {
         return false;
     }
+    const bool bLeapEnabled = bTrainingYellowLeap && GetWorld() &&
+        UWorld::RemovePIEPrefix(GetWorld()->GetPackage()->GetName()) == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") &&
+        !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
     for (const FString& Line : Lines)
     {
         TArray<FString> Parts;
@@ -415,6 +420,7 @@ bool UNanamiLocalVfxComponent::ReadCues()
         {
             continue;
         }
+        if ((Parts[1] == LeapOut || Parts[1] == LeapBack) && !bLeapEnabled) continue;
         FCue& Cue = Cues.AddDefaulted_GetRef();
         Cue.Action = FName(*Parts[0]);
         Cue.Clip = Parts[1];
@@ -591,6 +597,11 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
         Origin.SetRotation(FRotationMatrix::MakeFromZX(ShieldFrame.GetAxisZ(), ShieldFrame.GetAxisX()).ToQuat());
     }
     Origin.AddToTranslation(Origin.GetRotation().RotateVector(LocalOffset));
+    // 13081625 and 13081219: RLTransOffset rotates -90 around Unity Z after translation.
+    if (Cue.Clip == LeapOut || Cue.Clip == LeapBack)
+    {
+        Origin.SetRotation(Origin.GetRotation() * FQuat(FVector::ForwardVector, -UE_HALF_PI));
+    }
     Origin.SetScale3D(FVector(Cue.Scale));
     return Origin;
 }
@@ -667,14 +678,15 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         {
             Part->SetTranslucentSortPriority(*Priority);
         }
-        if (Layer.EndsWith(TEXT("_Mask")) && !Layer.StartsWith(TEXT("L")) &&
+        const bool bLeapMask = Cue.Clip == LeapOut && Layer == TEXT("Leap31_Mask");
+        if (bLeapMask || (Layer.EndsWith(TEXT("_Mask")) && !Layer.StartsWith(TEXT("L")) &&
             (Cue.Clip.EndsWith(TEXT("_ExImpact")) || Cue.Clip.StartsWith(TEXT("Attack43_")) || Cue.Clip.StartsWith(TEXT("Attack44_")) ||
-             Cue.Clip.StartsWith(TEXT("Attack99_")) || Cue.Clip.StartsWith(TEXT("Attack48_"))))
+             Cue.Clip.StartsWith(TEXT("Attack99_")) || Cue.Clip.StartsWith(TEXT("Attack48_")))))
         {
             Part->SetRenderInMainPass(false);
             Part->SetRenderInDepthPass(false);
             Part->SetRenderCustomDepth(true);
-            Part->SetCustomDepthStencilValue(Cue.Clip == TEXT("Attack64_ExImpact") ? 6 : 1);
+            Part->SetCustomDepthStencilValue(bLeapMask ? 128 : Cue.Clip == TEXT("Attack64_ExImpact") ? 6 : 1);
         }
         Part->SetWorldTransform(Effect.Origin);
         Part->SetMaterial(0, UMaterialInstanceDynamic::Create(Material, Part));
@@ -868,10 +880,34 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
         {
             continue;
         }
+        // Source particle Custom1.xy/zw drive the two independent UV offsets.
+        if (Layer == TEXT("Leap31_Arc003") || Layer == TEXT("Leap31_Arc004") || Layer == TEXT("Leap31_Wenli04") ||
+            Layer == TEXT("Leap32_Qiliu2A") || Layer == TEXT("Leap32_Wind2"))
+        {
+            const int64 UVsAt = Reader.Tell();
+            Reader.Seek(Offset - sizeof(int32));
+            int32 FrameBytes = 0;
+            Reader << FrameBytes;
+            if (UVsAt + int64(Vertices) * 16 != int64(Offset) + FrameBytes)
+            {
+                Part->SetVisibility(false);
+                continue;
+            }
+            Reader.Seek(UVsAt);
+            UV2.Reserve(Vertices);
+            UV3.Reserve(Vertices);
+            for (int32 J = 0; J < Vertices; ++J)
+            {
+                float X, Y, Z, W;
+                Reader << X << Y << Z << W;
+                UV2.Emplace(X, Y);
+                UV3.Emplace(Z, W);
+            }
+        }
         // These tracks append source normals for displacement or rim shading.
         if (Layer == TEXT("A116_L36_LeiSky02") || Layer == TEXT("A117_L52_LeiSky02") ||
             Layer == TEXT("A105_L03_Lei01") || Layer == TEXT("A105_L04_Lei02") || Layer == TEXT("A105_L05_SawA") ||
-            Layer == TEXT("A112_L10_Wenli01") ||
+            Layer == TEXT("Leap31_Stones") || Layer == TEXT("A112_L10_Wenli01") ||
             Layer == TEXT("A112_L14_StonePose01") || Layer == TEXT("A112_L15_StonePose02") || Layer == TEXT("A112_L17_StoneLizi"))
         {
             const int64 NormalsAt = Reader.Tell();

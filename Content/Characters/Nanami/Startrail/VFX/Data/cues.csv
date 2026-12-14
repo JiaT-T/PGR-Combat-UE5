@@ -12,7 +12,9 @@ Attack22,Attack22_Weapon,0.1,Weapon,0,0,0,1,Action
 YellowSwordToAxe,Attack31,0.12,World,0,0,0,1,World
 YellowSwordToAxe,Attack31_Weapon,0,Weapon,0,0,0,1,World
 YellowSwordToAxe,AttackAxe_Weapon01,0.55,WeaponCase3,0,0,0,1,Action,1.30
+YellowSwordToAxe,Attack31_Leap,1.00,World,0,-300,120,1,World
 YellowAxeToSword,Attack31_Weapon,0,Weapon,0,0,0,1,World
+YellowAxeToSword,Attack32_Leap,0.50,Root,0,-300,0,1,World
 YellowAxeToSword,Attack32,0.24,World,0,0,55,1,World
 Attack61,AttackAxe_Weapon01,0,WeaponCase3,0,0,0,1,Action,0.75
 Attack61,Attack61,0.08,World,0,0,0,1,World

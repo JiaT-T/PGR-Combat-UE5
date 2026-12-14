@@ -339,8 +339,11 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
     auto* Character = Cast<ACharacter>(P);
     auto* Mesh = Character ? Character->GetMesh() : nullptr;
     if (!TestTrue(TEXT("Heavy axe attachment"), Mesh && Mesh->GetAnimInstance() && Mesh->DoesSocketExist(TEXT("WeaponCase3")))) return false;
+    bool bLeap = false;
+    GConfig->GetBool(TEXT("/Script/PGRCombat.NanamiLocalVfxComponent"), TEXT("bTrainingYellowLeap"), bLeap, GGameIni);
+    bLeap &= !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,W,PC,C,F,Folder,Mesh,Start=-1.0,At=0.0,Stage=0,Shot=0,
-        bExit=false,bOverlap=false,
+        bLeap,bOut=false,bBack=false,bMask=false,bExit=false,bOverlap=false,
         bEarlySaw=false,bLateSaw=false,bArc=false,bFlash=false,bGround=false,bLingering=false]() mutable{
         const double Now=W->GetTimeSeconds();
         if(Start<0)Start=Now;
@@ -360,6 +363,9 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
                 const auto* MID = Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0));
                 if (!MID || !MID->Parent) continue;
                 const FName Name = MID->Parent->GetFName();
+                bOut |= Name == TEXT("MI_Leap31_Xingkong");
+                bMask |= Name == TEXT("MI_Leap31_Mask") && Part->bRenderCustomDepth && Part->CustomDepthStencilValue == 128;
+                bBack |= Name == TEXT("MI_Leap32_Qiliu2A");
                 bExit |= Name == TEXT("MI_A112_L06_Wenli01");
                 bHoldLayer |= MID->Parent->GetPathName().Contains(TEXT("/VFX/Attack44_"));
             }
@@ -446,6 +452,9 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
         case 17:
             if (T-At>1.6 && A.IsNone())
             {
+                TestEqual(TEXT("Forward yellow leap"), bOut, bLeap);
+                TestEqual(TEXT("Forward yellow stencil"), bMask, bLeap);
+                TestEqual(TEXT("Reverse yellow leap"), bBack, bLeap);
                 TestTrue(TEXT("Yellow hold exit burst"), bExit);
                 TestFalse(TEXT("Hold layers retire before the exit burst"), bOverlap);
                 UE_LOG(LogTemp,Display,TEXT("PGR_VFX_E2E_DONE frames=%d"),Shot);
