@@ -3,6 +3,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
+#include "TrainingBloomSubsystem.h"
 
 // 清理局部拖尾，蒙太奇切换时不把旧坐标传给下一招。
 void UNanamiLocalVfxComponent::ResetSwordTrail()
@@ -67,6 +68,10 @@ void UNanamiLocalVfxComponent::TickSwordTrail(float Time)
         GetOwner()->AddInstanceComponent(Trail);
         Trail->RegisterComponent();
         Trail->SetWorldTransform(FTransform::Identity);
+        if (auto* Bloom = GetWorld()->GetSubsystem<UTrainingBloomSubsystem>())
+        {
+            Bloom->Track(*Trail, TEXT("SwordTrail"));
+        }
         SwordTrail=Trail;
     }
     const float Widths[]{0.f,22.04859f,58.95471f,85.81714f};

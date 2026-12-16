@@ -5,6 +5,11 @@
     "Description": "Independent combat prototyping project",
     "Modules": [
         {
+            "Name": "TrainingBloom",
+            "Type": "Runtime",
+            "LoadingPhase": "PostConfigInit"
+        },
+        {
             "Name": "PGRCombat",
             "Type": "Runtime",
             "LoadingPhase": "Default"
