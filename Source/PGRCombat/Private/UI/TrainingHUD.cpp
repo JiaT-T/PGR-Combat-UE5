@@ -64,11 +64,32 @@ FString ATrainingHUD::UltimateScreenDirectory()
 {
     const FString Directory = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Characters/Nanami/Startrail/VFX/Data/UltimateScreen"));
 #if WITH_EDITOR
-    // Only the materials ship. Existing local screen captures can remain in their original directory.
+    // Existing local screen captures can remain in their original directory.
     if (!FPaths::DirectoryExists(Directory))
         return FPaths::Combine(FPaths::ProjectContentDir(), TEXT("LocalOnly/NanamiVfx/Data/UltimateScreen"));
 #endif
     return Directory;
+}
+
+namespace
+{
+    constexpr int32 ScreenGrid = 4;
+    constexpr int32 FramesPerAtlas = ScreenGrid * ScreenGrid;
+
+    // Native-resolution title renders use the same source clock as the screen clips.
+    // Axe packs the central 2000x900 of 3200x1440. Sword stops before the final flash.
+    struct FTitleStrip
+    {
+        const TCHAR* Clip;
+        const TCHAR* Prefix;
+        int32 First;
+        int32 Count;
+        float VisibleFraction;
+    };
+    constexpr FTitleStrip TitleStrips[] = {
+        {TEXT("main"),  TEXT("T_Title_Axe_"),   0, 40, 2000.f / 3200.f},
+        {TEXT("swlut"), TEXT("T_Title_Sword_"), 20, 32, 1.f}
+    };
 }
 
 void ATrainingHUD::LoadUltimateScreenClips()
@@ -84,7 +105,10 @@ void ATrainingHUD::LoadUltimateScreenClips()
             if (Line.IsEmpty() || Line.StartsWith(TEXT("#"))) continue;
             TArray<FString> Fields;
             Line.ParseIntoArray(Fields, TEXT(","), false);
-            if (Fields.Num() != 10) continue;
+            // HeadView stores the view-facing particles' measured width and bone-local pivot in metres.
+            if (Fields.Num() < 10) continue;
+            const bool bHeadView = Fields[8] == TEXT("HeadView");
+            if (Fields.Num() != (bHeadView ? 14 : 10)) continue;
             FUltimateScreenClip Clip;
             Clip.Action = Action;
             Clip.Base = Fields[0];
@@ -96,12 +120,21 @@ void ATrainingHUD::LoadUltimateScreenClips()
             Clip.First = FCString::Atoi(*Fields[5]);
             Clip.Count = FCString::Atoi(*Fields[6]);
             Clip.Opacity = FCString::Atof(*Fields[7]);
-            Clip.bHead = Fields[8] == TEXT("Head");
+            Clip.bHead = bHeadView || Fields[8] == TEXT("Head");
             Clip.bBehind = Fields[8] == TEXT("Behind");
-            Clip.Scale = FMath::Clamp(FCString::Atof(*Fields[9]), 0.1f, 3.f);
+            if (bHeadView)
+            {
+                Clip.HeadWidth = FCString::Atof(*Fields[9]);
+                Clip.SampleRate = FCString::Atof(*Fields[10]);
+                Clip.HeadOffset = FVector(FCString::Atof(*Fields[11]), FCString::Atof(*Fields[12]), FCString::Atof(*Fields[13]));
+                if (!(Clip.HeadWidth > 0.f && Clip.SampleRate > 0.f) || Clip.HeadOffset.ContainsNaN()) continue;
+            }
+            else
+            {
+                Clip.Scale = FMath::Clamp(FCString::Atof(*Fields[9]), 0.1f, 3.f);
+            }
             if (Clip.End > Clip.Start && Clip.First >= 0 && Clip.Count > 0 && Clip.Count <= 180)
             {
-                constexpr int32 FramesPerAtlas = 16;
                 for (int32 Index = 0; Index < FMath::DivideAndRoundUp(Clip.Count, FramesPerAtlas); ++Index)
                 {
                     const FString Name = FString::Printf(TEXT("%s-%d.png"), *Clip.Base, Index);
@@ -119,6 +152,54 @@ void ATrainingHUD::LoadUltimateScreenClips()
                     }
                 }
                 UltimateScreenClips.Add(MoveTemp(Clip));
+            }
+        }
+    }
+    // Use the same verified title timing without requiring private screen-capture files.
+    const auto AddTitleFallback = [this](const TCHAR* Action, const TCHAR* Base, float Start, float End,
+        float SourceStart, float SourceEnd, int32 Count, float Scale)
+    {
+        FUltimateScreenClip Clip;
+        Clip.Action = FName(Action);
+        Clip.Base = Base;
+        Clip.Start = Start;
+        Clip.End = End;
+        Clip.SourceStart = SourceStart;
+        Clip.SourceEnd = SourceEnd;
+        Clip.First = 0;
+        Clip.Count = Count;
+        Clip.Opacity = 1.f;
+        Clip.Scale = Scale;
+        UltimateScreenClips.Add(MoveTemp(Clip));
+    };
+    const auto HasClip = [this](const TCHAR* Action, const TCHAR* Base)
+    {
+        return UltimateScreenClips.ContainsByPredicate([&](const FUltimateScreenClip& C)
+        { return C.Action == FName(Action) && C.Base == Base; });
+    };
+    if (!HasClip(TEXT("Attack52"), TEXT("main")))
+    {
+        AddTitleFallback(TEXT("Attack52"), TEXT("main"), 2.10f, 2.43f, 0.f, 0.32f, 63, 1.80f);
+        AddTitleFallback(TEXT("Attack52"), TEXT("main"), 2.43f, 3.34f, 0.32f, 1.29f, 63, 1.66f);
+    }
+    if (!HasClip(TEXT("Attack51"), TEXT("swlut")))
+    {
+        AddTitleFallback(TEXT("Attack51"), TEXT("swlut"), 4.45f, 5.05f, 0.f, 0.70f, 64, 1.f);
+        AddTitleFallback(TEXT("Attack51"), TEXT("swlut"), 5.05f, 6.20f, 0.733333f, 1.70f, 64, 1.f);
+        AddTitleFallback(TEXT("Attack51"), TEXT("swlut"), 6.20f, 6.633333f, 1.70f, 2.133333f, 64, 1.f);
+    }
+
+    // Keep the cooked BC7 pages resident. The original PNG remains the fallback for each page.
+    for (const FTitleStrip& Strip : TitleStrips)
+    {
+        if (!UltimateScreenClips.ContainsByPredicate([&](const FUltimateScreenClip& C) { return C.Base == Strip.Clip; })) continue;
+        for (int32 Page = 0; Page * FramesPerAtlas < Strip.Count; ++Page)
+        {
+            const FString Name = FString::Printf(TEXT("%s%d"), Strip.Prefix, Page);
+            const FString Path = FString::Printf(TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/%s.%s"), *Name, *Name);
+            if (UTexture2D* Texture = LoadObject<UTexture2D>(nullptr, *Path))
+            {
+                UltimateScreenTextures.Add(Name, Texture);
             }
         }
     }
@@ -239,41 +320,91 @@ void ATrainingHUD::DrawHUD()
     UpdateOriginalUltimateFinish(Action, Time, Mesh);
     const FVector2D View(Canvas->SizeX, Canvas->SizeY);
     bool bRearActive = false;
+#if WITH_DEV_AUTOMATION_TESTS
+    const auto TraceDraw = [this, Action, Time](const FUltimateScreenClip& Clip, const FString& Name, int32 Cell)
+    {
+        static const bool bCapture = FParse::Param(FCommandLine::Get(), TEXT("TraceUltimateClips"));
+        if (bCapture)
+        {
+            UE_LOG(LogTemp, Display, TEXT("PLAYBACK_DRAW %llu %s %.6f %.6f %s %d %d"), uint64(GFrameCounter),
+                *Action.ToString(), Time, Clip.Start, *Name, Cell, int32(AbilityWidget && AbilityWidget->IsVisible()));
+        }
+    };
+#endif
     for (const FUltimateScreenClip& Clip : UltimateScreenClips)
     {
         if (Clip.Action != Action || Time < Clip.Start || Time >= Clip.End) continue;
         const float Phase = (Time - Clip.Start) / (Clip.End - Clip.Start);
-        const int32 Index = FMath::Clamp(FMath::RoundToInt(30 * FMath::Lerp(Clip.SourceStart, Clip.SourceEnd, Phase)), Clip.First, Clip.First + Clip.Count - 1) - Clip.First;
-        constexpr int32 Grid = 4;
-        const FString Name = FString::Printf(TEXT("%s-%d.png"), *Clip.Base, Index / (Grid*Grid));
+        const int32 Index = FMath::Clamp(FMath::RoundToInt(Clip.SampleRate * FMath::Lerp(Clip.SourceStart, Clip.SourceEnd, Phase)), Clip.First, Clip.First + Clip.Count - 1) - Clip.First;
+        FString Name = FString::Printf(TEXT("%s-%d.png"), *Clip.Base, Index / FramesPerAtlas);
         UTexture2D* Texture = UltimateScreenTextures.FindRef(Name);
+        int32 Cell = Index % FramesPerAtlas;
+        float ScreenScale = Clip.Scale;
+        for (const FTitleStrip& Strip : TitleStrips)
+        {
+            const int32 Frame = Clip.First + Index - Strip.First;
+            if (Clip.Base != Strip.Clip || Frame < 0 || Frame >= Strip.Count) continue;
+            const FString Page = FString::Printf(TEXT("%s%d"), Strip.Prefix, Frame / FramesPerAtlas);
+            UTexture2D* Title = UltimateScreenTextures.FindRef(Page);
+            if (Title && Title->GetResource())
+            {
+                Texture = Title;
+                Name = Page;
+                Cell = Frame % FramesPerAtlas;
+                ScreenScale *= Strip.VisibleFraction;
+            }
+            break;
+        }
         if (!Texture || !Texture->GetResource()) continue;
-        const int32 Cell = Index % (Grid*Grid);
-        const FVector2D UV(Cell % Grid / float(Grid), Cell / Grid / float(Grid));
+        const FVector2D UV(Cell % ScreenGrid / float(ScreenGrid), Cell / ScreenGrid / float(ScreenGrid));
         if (Clip.bBehind)
         {
             SetUltimateSpeedBackground(Mesh, Texture, FLinearColor(UV.X, UV.Y, Clip.Scale, Clip.Opacity));
             if (UltimateSpeedMaterial)
             {
                 bRearActive = true;
+#if WITH_DEV_AUTOMATION_TESTS
+                TraceDraw(Clip, Name, Cell);
+#endif
                 continue;
             }
         }
         const FVector2D Inset(0.5 / Texture->GetSizeX(), 0.5 / Texture->GetSizeY());
         const FVector2D Full(FMath::Max(View.X, View.Y * 20.0 / 9.0), FMath::Max(View.Y, View.X * 9.0 / 20.0));
-        FVector2D Size = Full * Clip.Scale;
+        FVector2D Size = Full * ScreenScale;
         FVector2D Pos = (View - Size) * .5;
         if (Clip.bHead)
         {
+            if (!Mesh->DoesSocketExist(TEXT("Bip001Head"))) continue;
+            const FTransform Head = Mesh->GetSocketTransform(TEXT("Bip001Head"));
+            const FVector Anchor = Head.TransformPosition(Clip.HeadOffset);
             FVector2D Center;
-            if (!Mesh->DoesSocketExist(TEXT("Bip001Head")) || !Player->ProjectWorldLocationToScreen(Mesh->GetSocketLocation(TEXT("Bip001Head")), Center, true)) continue;
-            Center.Y -= View.Y * .025;
-            Size = FVector2D(View.Y * Clip.Scale, View.Y * Clip.Scale * 9 / 20);
+            if (!Player->ProjectWorldLocationToScreen(Anchor, Center, true)) continue;
+            if (Clip.HeadWidth > 0.f)
+            {
+                // The imported skeleton scales metres to world units. Project along camera right at the pivot depth.
+                FVector Eye;
+                FRotator Rotation;
+                Player->GetPlayerViewPoint(Eye, Rotation);
+                const FVector Span = Rotation.RotateVector(FVector::RightVector) * (Clip.HeadWidth * Head.GetScale3D().GetAbs().X);
+                FVector2D Edge;
+                if (!Player->ProjectWorldLocationToScreen(Anchor + Span, Edge, true)) continue;
+                const double Width = FMath::Abs(Edge.X - Center.X);
+                Size = FVector2D(Width, Width * Texture->GetSizeY() / Texture->GetSizeX());
+            }
+            else
+            {
+                Center.Y -= View.Y * .025;
+                Size = FVector2D(View.Y * Clip.Scale, View.Y * Clip.Scale * 9 / 20);
+            }
             Pos = Center - Size * .5;
         }
-        FCanvasTileItem Item(Pos, Texture->GetResource(), Size, UV + Inset, UV + FVector2D(1.f / Grid) - Inset, FLinearColor(1, 1, 1, Clip.Opacity));
+        FCanvasTileItem Item(Pos, Texture->GetResource(), Size, UV + Inset, UV + FVector2D(1.f / ScreenGrid) - Inset, FLinearColor(1, 1, 1, Clip.Opacity));
         Item.BlendMode = SE_BLEND_Translucent;
         Canvas->DrawItem(Item);
+#if WITH_DEV_AUTOMATION_TESTS
+        TraceDraw(Clip, Name, Cell);
+#endif
     }
     if (!bRearActive) ClearUltimateSpeedBackground();
 }

@@ -31,6 +31,9 @@ private:
         float SourceEnd = 0.f;
         float Opacity = 1.f;
         float Scale = 1.f;
+        float SampleRate = 30.f;
+        float HeadWidth = 0.f;
+        FVector HeadOffset = FVector::ZeroVector;
         int32 First = 0;
         int32 Count = 0;
         bool bHead = false;
