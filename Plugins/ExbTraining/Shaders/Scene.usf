@@ -1,0 +1,75 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Engine/Private/Common.ush"
+
+Texture2D SceneZ;
+Texture2D SceneInput;
+Texture2D Grid;
+Texture2D Mask;
+Texture2D CoreW;
+Texture2D VeilW;
+SamplerState GridSampler;
+float3 Eye;
+float2 InvSize;
+int2 Origin;
+int Mode;
+
+// World-space reconstruction for the authored static surfaces only. Neither the
+// character nor non-migrated VFX are assigned a guessed opaque alpha.
+float4 PackPS(float4 Position : SV_Position) : SV_Target0
+{
+    int3 pixel = int3(Origin + int2(Position.xy),0);
+    float3 scene = SceneInput.Load(pixel).rgb * View.OneOverPreExposure;
+    float2 sv = floor(View.ViewRectMin.xy + Position.xy * InvSize * View.ViewSizeAndInvSize.xy) + 0.5;
+    float z = SceneZ.Load(int3(sv,0)).r;
+    float3 ray = SvPositionToTranslatedWorld(float4(sv,z,1.0)) - View.TranslatedWorldCameraOrigin;
+    float3 world = Eye + ray;
+    // Grid is 5 cm above floor. The FBX already incorporates tiling and V flip.
+    float t = (5.0 - Eye.z) / (abs(ray.z) > 1e-4 ? ray.z : 1e-4);
+    float2 tile = ((Eye.xy + t*ray.xy) + float2(2691.0,466.0)) / 9000.0;
+    float2 uv = tile * 0.9998 + 0.0001;
+    float gridLine = Grid.Sample(GridSampler,uv*40).a;
+    float mask = Mask.Sample(GridSampler,uv*float2(2,1) + float2(.05,.20)*View.GameTime).r;
+    float a = saturate(gridLine*mask*2);
+    // Sky lies outside the stage slab. Its alpha was 0.19995 in the native draw.
+    bool sky = z <= 0 || any(abs(world.xy-float2(2229.89,4544.08))>float2(7511,7513));
+    float w = sky ? .2 : 0;
+    // Corresponds to the two scene-only translucent draws. The source red
+    // channel is the weight over transparent black, green is the measured opacity.
+    float3 origin = float3(1948,-2741,414);
+    float denom = dot(ray,View.ViewForward);
+    float veilT = dot(origin-Eye,View.ViewForward)/max(denom,1e-4);
+    float3 v = Eye-origin + ray*veilT;
+    float2 coord = .5 + float2(dot(v,View.ViewRight),-dot(v,View.ViewUp))/3600;
+    if (veilT > 0 && veilT <= 1 && all(coord>0) && all(coord<1))
+    {
+        float2 data = VeilW.SampleLevel(GridSampler,coord,0).rg;
+        w = data.r + (1-data.g)*w;
+    }
+    float coreT = (origin.y-Eye.y)/(abs(ray.y)>1e-4 ? ray.y : 1e-4);
+    v = Eye-origin + ray*coreT;
+    coord = .5 + float2(v.x,-v.z)/1850;
+    if (coreT>0 && coreT<=1 && all(coord>0) && all(coord<1))
+    {
+        float frame = fmod(floor(View.GameTime*12),120);
+        coord = (clamp(coord,.004,.996)+float2(fmod(frame,12),floor(frame/12)))/float2(12,10);
+        float2 data = CoreW.SampleLevel(GridSampler,coord,0).rg;
+        w = data.r + (1-data.g)*w;
+    }
+    if (t>0 && t<=1 && all(tile>=0) && all(tile<=1))
+        w = a*a + (1-a)*w;
+    if (Mode == 5) w = 0;
+    return float4(scene,w);
+}
+
+Texture2D Result;
+float4 DestToSource;
+
+float4 DisplayPS(float4 Position : SV_Position) : SV_Target0
+{
+    int2 p = int2(Position.xy * DestToSource.xy + DestToSource.zw);
+    float4 value = Result.Load(int3(p,0));
+    if (Mode == 2) return float4(value.aaa,1);
+    if (Mode == 3 || Mode == 4) return float4(value.rgb,1);
+    float3 rgb = select(value.rgb <= .0031308, 12.92 * value.rgb, 1.055 * pow(max(value.rgb,0),1.0/2.4)-.055);
+    return float4(saturate(rgb),1);
+}
