@@ -23,6 +23,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInterface> OvernightCamera3Filter;
     bool bOvernightSuppressLUT = false;
+    bool bPreviewTrainingLUT = false;
     UPROPERTY(EditInstanceOnly, Category = "Framing")
     FName FocusBone;
 

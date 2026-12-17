@@ -1,0 +1,81 @@
+// Use the source opacity graph, including UV animation, dissolves and vertex displacement.
+#include "/Engine/Public/Platform.ush"
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Generated/Material.ush"
+
+struct FWeightInterpolants
+{
+    float4 UV01 : TEXCOORD0;
+    float4 UV23 : TEXCOORD1;
+    float4 ParticleColor : TEXCOORD2;
+    float3 Normal : TEXCOORD3;
+    float4 Position : SV_Position;
+};
+
+StructuredBuffer<float4> Vertices;
+StructuredBuffer<uint> Indices;
+uint FirstIndex;
+float2 DepthTransform;
+float4x4 LocalToTranslatedWorld;
+
+// Collapsed segments in the original lightning bake have zero normals.
+float3 SourceNormal(float3 N)
+{
+    float L2 = dot(N, N);
+    return N * rsqrt(L2 > 0 ? L2 : 1);
+}
+
+void WeightVS(uint VertexId : SV_VertexID, out FWeightInterpolants Out)
+{
+    ResolvedView = ResolveView();
+    const uint I = 5 * Indices[FirstIndex + VertexId];
+    float3 World = mul(Vertices[I], LocalToTranslatedWorld).xyz;
+    Out.Normal = SourceNormal(mul(Vertices[I+1].xyz, (float3x3)LocalToTranslatedWorld));
+    Out.UV01 = Vertices[I+2];
+    Out.UV23 = Vertices[I+3];
+    Out.ParticleColor = Vertices[I+4];
+
+#if MATERIAL_USES_WORLD_POSITION_OFFSET
+    FMaterialVertexParameters P = MakeInitializedMaterialVertexParameters();
+    P.WorldPosition = World;
+    P.TangentToWorld[2] = Out.Normal;
+    P.VertexColor = Out.ParticleColor;
+#if NUM_MATERIAL_TEXCOORDS_VERTEX > 0
+    P.TexCoords[0] = Out.UV01.xy;
+#endif
+#if NUM_MATERIAL_TEXCOORDS_VERTEX > 1
+    P.TexCoords[1] = Out.UV01.zw;
+#endif
+    EvaluateVertexMaterialAttributes(P);
+    World += GetMaterialWorldPositionOffsetRaw(P);
+#endif
+    Out.Position = mul(float4(World, 1), ResolvedView.TranslatedWorldToClip);
+    Out.Position.z = Out.Position.z * DepthTransform.x + DepthTransform.y;
+}
+
+float4 WeightPS(FWeightInterpolants In, bool Front : SV_IsFrontFace) : SV_Target0
+{
+    ResolvedView = ResolveView();
+    FMaterialPixelParameters P = MakeInitializedMaterialPixelParameters();
+    P.VertexColor = In.ParticleColor;
+    P.TangentToWorld[2] = SourceNormal(In.Normal);
+#if NUM_MATERIAL_TEXCOORDS > 0
+    P.TexCoords[0] = In.UV01.xy;
+#endif
+#if NUM_MATERIAL_TEXCOORDS > 1
+    P.TexCoords[1] = In.UV01.zw;
+#endif
+#if NUM_MATERIAL_TEXCOORDS > 2
+    P.TexCoords[2] = In.UV23.xy;
+#endif
+#if NUM_MATERIAL_TEXCOORDS > 3
+    P.TexCoords[3] = In.UV23.zw;
+#endif
+
+    FPixelMaterialInputs MaterialInputs = (FPixelMaterialInputs)0;
+    // Opacity can depend on scene depth, screen position and the view vector.
+    CalcMaterialParameters(P, MaterialInputs, In.Position, Front);
+    // R is blended with SrcAlpha / InvSrcAlpha. Do not premultiply here.
+    float A = GetMaterialOpacity(MaterialInputs);
+    return float4(A, 0, 0, A);
+}

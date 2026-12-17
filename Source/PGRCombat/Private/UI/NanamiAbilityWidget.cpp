@@ -349,8 +349,17 @@ void UNanamiAbilityWidget::BindUltimateSource(UCombatComponent* Source)
 
 void UNanamiAbilityWidget::RefreshHudVisibility()
 {
-    SetVisibility(OrbSource.IsValid() && UltimateCinematicInstance == 0
-        ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    const bool bShowHud = OrbSource.IsValid() && UltimateCinematicInstance == 0;
+    if (bShowHud && GetVisibility() == ESlateVisibility::Collapsed)
+    {
+        // 播片期间可能已扣能或切回剑盾，恢复首帧按角色当前状态显示。
+        if (const UNanamiFormComponent* Form = FormSource.Get())
+        {
+            RefreshForm(Form->GetWeaponForm());
+        }
+        RefreshUltimateAppearance();
+    }
+    SetVisibility(bShowHud ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UNanamiAbilityWidget::OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event)

@@ -1,4 +1,5 @@
 #include "Camera/TrainingCamera.h"
+#include "TrainingBloomSubsystem.h"
 #include "Camera/TrainingCameraCurveProvider.h"
 #include "Misc/PackageName.h"
 #include "Animation/AnimInstance.h"
@@ -16,11 +17,18 @@
 #include "CollisionShape.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
+#include "HAL/IConsoleManager.h"
+#include "UnrealClient.h"
 #include "Engine/Texture2D.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/SpringArmComponent.h"
+
+// The camera 3 preview is opt-in. Allow live A/B comparisons within the same session.
+static TAutoConsoleVariable<int32> CVarTrainingBattleLUT(
+    TEXT("pgr.TrainingBattleLUT"), 1, TEXT("Toggle the camera 3 SDR lookup when launched with -camera3."));
 
 // 抬升腾空角色的取景中心，再计算容纳头、脚及武器端点所需的最短后拉距离。
 UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& ObjectInitializer)
@@ -49,11 +57,21 @@ UTrainingCameraComponent::UTrainingCameraComponent(const FObjectInitializer& Obj
         }
         else if (Camera3Mode == TEXT("encoded") || Camera3Mode == TEXT("direct") || Camera3Mode == TEXT("passthrough"))
         {
-            const FString N = TEXT("M_OriginalLut_") + Camera3Mode;
-            if (FPackageName::DoesPackageExist(Root + N))
+            bPreviewTrainingLUT = Camera3Mode == TEXT("encoded") && !FParse::Param(FCommandLine::Get(), TEXT("ExbCamera3"));
+            FString Package = Root + TEXT("M_OriginalLut_") + Camera3Mode;
+            const FString LocalFilter = TEXT("/Game/LocalOnly/TrainingCamera3/M_TrainingBattleLUT");
+            if (bPreviewTrainingLUT && FPackageName::DoesPackageExist(LocalFilter))
             {
-                OvernightCamera3Filter = LoadObject<UMaterialInterface>(nullptr, *(Root + N + TEXT(".") + N));
-                bOvernightSuppressLUT = OvernightCamera3Filter != nullptr;
+                Package = LocalFilter;
+            }
+            if (FPackageName::DoesPackageExist(Package))
+            {
+                const FString ObjectPath = Package + TEXT(".") + FPackageName::GetShortName(Package);
+                OvernightCamera3Filter = LoadObject<UMaterialInterface>(nullptr, *ObjectPath);
+            }
+            if (bPreviewTrainingLUT && !OvernightCamera3Filter)
+            {
+                UE_LOG(LogTemp, Warning, TEXT("Camera 3 LUT unavailable. Run tools/import_training_camera_lut.py with the local RGB strip."));
             }
         }
         UE_LOG(LogTemp, Display, TEXT("NIGHT_CAMERA3_SELECTED mode=%s lut=%s custom=%s ignore=%i"), *Camera3Mode, *GetNameSafe(BattleColorLUT), *GetNameSafe(OvernightCamera3Filter), bOvernightSuppressLUT);
@@ -90,9 +108,16 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
     const USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
     const UCombatComponent* Combat = Character ? Character->FindComponentByClass<UCombatComponent>() : nullptr;
     const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
-    if (GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
+    const bool bBattlePost = GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
         && !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableTrainingBattlePost"))
-        && Action != FName(TEXT("Attack51")) && Action != FName(TEXT("Attack52")))
+        && Action != FName(TEXT("Attack51")) && Action != FName(TEXT("Attack52"));
+    if (auto* Bloom = GetWorld() ? GetWorld()->GetSubsystem<UTrainingBloomSubsystem>() : nullptr)
+    {
+        const UGameViewportClient* Client = GetWorld()->GetGameViewport();
+        const FViewport* Viewport = Client ? Client->Viewport : nullptr;
+        Bloom->SetBattleView(bBattlePost && !FParse::Param(FCommandLine::Get(), TEXT("ExbCamera3")) && Viewport && Viewport->GetDisplayOutputFormat() == EDisplayOutputFormat::SDR_sRGB);
+    }
+    if (bBattlePost)
     {
         auto& Settings = OutResult.PostProcessSettings;
         OutResult.PostProcessBlendWeight = 1.f;
@@ -100,16 +125,26 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
         Settings.BloomIntensity = 0.40f;
         Settings.bOverride_BloomThreshold = true;
         Settings.BloomThreshold = 0.30f;
-        if (OvernightCamera3Filter)
+        bool bUseFilter = OvernightCamera3Filter != nullptr;
+        if (bUseFilter && bPreviewTrainingLUT)
+        {
+            // The source lookup mixes in linear space at 0.5. Its UE adapter decodes
+            // the sRGB scene after tonemapping, so bypass it on other output formats.
+            const UGameViewportClient* Client = GetWorld()->GetGameViewport();
+            const FViewport* Viewport = Client ? Client->Viewport : nullptr;
+            bUseFilter = CVarTrainingBattleLUT.GetValueOnGameThread() != 0 && Viewport
+                && Viewport->GetDisplayOutputFormat() == EDisplayOutputFormat::SDR_sRGB;
+        }
+        if (bUseFilter)
         {
             Settings.AddBlendable(OvernightCamera3Filter, 1.f);
         }
-        if (bOvernightSuppressLUT)
+        if (bUseFilter || bOvernightSuppressLUT)
         {
             Settings.bOverride_ColorGradingIntensity = true;
             Settings.ColorGradingIntensity = 0.f;
         }
-        if (BattleColorLUT && !bOvernightSuppressLUT)
+        else if (BattleColorLUT)
         {
             Settings.bOverride_ColorGradingLUT = true;
             Settings.ColorGradingLUT = BattleColorLUT;

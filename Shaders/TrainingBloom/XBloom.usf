@@ -1,0 +1,77 @@
+#include "/Engine/Public/Platform.ush"
+
+#ifndef XB_PASS
+#define XB_PASS 0
+#endif
+
+// Hidden/XBloom, PC passes 0..6. Offsets in passes 3..5 are already normalized.
+// The final 0.015625 in pass 5 is also present in the PC program.
+Texture2D InputImage;
+SamplerState LinearClamp;
+float2 InverseOutputSize;
+float2 Axis;
+
+float4 Tap(float2 UV, float Offset)
+{
+    return InputImage.SampleLevel(LinearClamp, UV + Axis * Offset, 0);
+}
+
+float4 ResamplePS(float4 Position : SV_Position) : SV_Target0
+{
+    float2 UV = Position.xy * InverseOutputSize;
+#if XB_PASS == 0
+    float2 D = InverseOutputSize;
+    return (InputImage.SampleLevel(LinearClamp, UV + D, 0) +
+            InputImage.SampleLevel(LinearClamp, UV + float2(D.x, -D.y), 0) +
+            InputImage.SampleLevel(LinearClamp, UV - D, 0) +
+            InputImage.SampleLevel(LinearClamp, UV + float2(-D.x, D.y), 0)) * 0.25;
+#elif XB_PASS == 1
+    float4 Src = InputImage.SampleLevel(LinearClamp, UV, 0);
+    float3 Gamma = max(1.055 * pow(max(Src.rgb, 0), 1.0 / 2.4) - 0.055, 0);
+    return float4(max(Gamma - 0.30, 0) * max(Src.a, 0), 1);
+#elif XB_PASS == 2
+    return InputImage.SampleLevel(LinearClamp, UV, 0);
+#elif XB_PASS == 3
+    return Tap(UV, -0.011912) * 0.008609 + Tap(UV, -0.004764) * 0.308026 +
+           Tap(UV,  0.001547) * 0.607088 + Tap(UV,  0.008234) * 0.075852 +
+           Tap(UV,  0.015625) * 0.000425;
+#elif XB_PASS == 4
+    return Tap(UV, -0.047556) * 0.000394 + Tap(UV, -0.032535) * 0.015949 +
+           Tap(UV, -0.017878) * 0.163609 + Tap(UV, -0.003554) * 0.439939 +
+           Tap(UV,  0.010686) * 0.316580 + Tap(UV,  0.025158) * 0.060512 +
+           Tap(UV,  0.040005) * 0.002982 + Tap(UV,  0.054688) * 0.000034;
+#else
+    return Tap(UV, -0.143376) * 0.000271 + Tap(UV, -0.112941) * 0.003893 +
+           Tap(UV, -0.082662) * 0.029742 + Tap(UV, -0.052524) * 0.121250 +
+           Tap(UV, -0.022490) * 0.264445 + Tap(UV,  0.007495) * 0.309050 +
+           Tap(UV,  0.037498) * 0.193602 + Tap(UV,  0.067578) * 0.064945 +
+           Tap(UV,  0.097783) * 0.011641 + Tap(UV,  0.128139) * 0.001112 +
+           Tap(UV,  0.015625) * 0.000048;
+#endif
+}
+
+Texture2D Level0;
+Texture2D Level1;
+Texture2D Level2;
+Texture2D Level3;
+
+float4 CombinePS(float4 Position : SV_Position) : SV_Target0
+{
+    float2 UV = Position.xy * InverseOutputSize;
+    return Level0.SampleLevel(LinearClamp, UV, 0) * 0.35 +
+           Level1.SampleLevel(LinearClamp, UV, 0) * 0.35 +
+           Level2.SampleLevel(LinearClamp, UV, 0) * 0.35 +
+           Level3.SampleLevel(LinearClamp, UV, 0) * 0.50;
+}
+
+Texture2D Halo;
+
+// Hidden/PostFX/UberShader _BLOOM only. The result is linear and already tone mapped.
+float4 CompositePS(float4 Position : SV_Position) : SV_Target0
+{
+    float3 Scene = InputImage.Load(int3(Position.xy, 0)).rgb;
+    float3 Gamma = max(1.055 * pow(max(Scene, 0), 1.0 / 2.4) - 0.055, 0);
+    float3 Merged = Gamma * 0.25 + Halo.SampleLevel(LinearClamp, Position.xy * InverseOutputSize, 0).rgb;
+    float3 C = saturate(pow(1.0 - exp2(-Merged * 13.0), 1.8 + 0.01));
+    return float4(C * (C * (C * 0.305306017 + 0.682171106) + 0.0125228781), 1);
+}

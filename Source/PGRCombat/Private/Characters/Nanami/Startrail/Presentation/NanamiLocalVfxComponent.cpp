@@ -22,6 +22,7 @@
 #include "Misc/Paths.h"
 #include "Misc/PackageName.h"
 #include "ProceduralMeshComponent.h"
+#include "TrainingBloomSubsystem.h"
 #include "Serialization/MemoryReader.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogNanamiLocalVfx, Log, All);
@@ -37,6 +38,7 @@ namespace
     // Skill 130846 (Attack42) binds Atk42Fuzi to this socket. The legacy
     // Attack99_* asset names in the cue table still hold the original Atk42 meshes.
     constexpr TCHAR Axe42Fuzi[] = TEXT("Attack99_Axe");
+    constexpr TCHAR RedImpact[] = TEXT("Attack12_Impact");
     constexpr TCHAR AxeWeapon[] = TEXT("AttackAxe_Weapon01");
     constexpr TCHAR LeapOut[] = TEXT("Attack31_Leap");
     constexpr TCHAR LeapBack[] = TEXT("Attack32_Leap");
@@ -79,6 +81,19 @@ namespace
             return true;
         }();
         return bEnabled && Clip == TEXT("Attack02");
+    }
+
+    bool IsAxeImpact(const FString& Clip)
+    {
+        return Clip == TEXT("Attack99_Dilie") || Clip == TEXT("Attack99_Dilie_P1") ||
+            Clip == TEXT("Attack99_HoldWave");
+    }
+
+    FString BloomLayerKey(const FString& Clip, const FString& Layer)
+    {
+        // The landing overrides and their sampled normals share the original A106 IDs.
+        // Other emitters can reuse a layer name with different materials or render states.
+        return IsAxeImpact(Clip) ? Layer : Clip / Layer;
     }
 
     bool IsOvernightAttack02Layer(const FString& Layer)
@@ -235,25 +250,37 @@ void UNanamiLocalVfxComponent::InitializeComponent()
             const FString Root = VfxRoot.Path / TEXT("Attack04_Charge/Native");
             Sword04FlashMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Flash.M_Sword04Flash")));
             WeaponThunderMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Thunder.M_Sword04Thunder")));
+            auto* Bloom = World->GetSubsystem<UTrainingBloomSubsystem>();
+            if (Bloom)
+            {
+                Bloom->LoadLayers(VfxRoot.Path, DataPath(TEXT("bloom-layers.csv")), DataPath(TEXT("bloom-normals.bin")));
+            }
 #if WITH_EDITOR
             for (auto* Material : {Sword04FlashMaterial.Get(), WeaponThunderMaterial.Get()})
             {
                 if (Material) Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
             }
+            if (Bloom && Sword04FlashMaterial) Bloom->Prepare(*Sword04FlashMaterial);
+            if (Bloom && WeaponThunderMaterial) Bloom->Prepare(*WeaponThunderMaterial);
             // In uncooked -game sessions the whole swing can finish before its first shader map arrives.
             if (FApp::CanEverRender())
             {
-                for (const TCHAR* Name : {Axe42Fuzi, LeapOut, LeapBack, YellowExit})
+                for (const TCHAR* Name : {Axe42Fuzi, LeapOut, LeapBack, YellowExit, RedImpact})
                 {
+                    const bool bWeightOnly = FStringView(Name) == RedImpact;
+                    if (bWeightOnly && !Bloom) continue;
                     const FClip* Clip = GetClip(Name);
                     if (!Clip) continue;
                     for (const FString& Layer : Clip->Layers)
                     {
+                        const bool bWeight = Bloom && Bloom->HasLayer(BloomLayerKey(Name, Layer));
+                        if (bWeightOnly && !bWeight) continue;
                         const FString Path = FString::Printf(TEXT("%s/%s/Native/MI_%s.MI_%s"), *VfxRoot.Path, Name, *Layer, *Layer);
                         if (auto* Material = LoadObject<UMaterialInterface>(nullptr, *Path))
                         {
                             PreviewMaterials.Add(Material);
                             Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
+                            if (bWeight) Bloom->Prepare(*Material);
                         }
                     }
                 }
@@ -638,6 +665,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     Effect.Origin = GetOrigin(Cue);
     Effect.Planted.Init(false, Clip->Layers.Num());
     // Weapon01 shares nine source materials and their sort order with Atk42Fuzi.
+    auto* Bloom = GetWorld()->GetSubsystem<UTrainingBloomSubsystem>();
     const FString SourceClip = Cue.Clip == AxeWeapon ? FString(Axe42Fuzi) : Cue.Clip;
     int32 Loaded = 0;
     for (int32 I = 0; I < Clip->Layers.Num(); ++I)
@@ -694,6 +722,10 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         GetOwner()->AddInstanceComponent(Part);
         Part->RegisterComponent();
         Effect.Layers.Add(Part);
+        if (Bloom)
+        {
+            Bloom->Track(*Part, BloomLayerKey(SourceClip, Layer));
+        }
         ++Loaded;
     }
     if (Cue.Clip == Sword04Charge || Cue.Clip == Axe42Fuzi)
@@ -709,6 +741,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
             Arcs->SetVisibility(false);
             GetOwner()->AddInstanceComponent(Arcs);
             Arcs->RegisterComponent();
+            if (Bloom) Bloom->Track(*Arcs, TEXT("XThunder"));
             const auto Source = Cue.Clip == Axe42Fuzi ? FNanamiWeaponThunder::ESource::Axe42 : FNanamiWeaponThunder::ESource::Sword04;
             Effect.Thunder = MakeShared<FNanamiWeaponThunder>(*Arcs, Source);
         }
@@ -737,6 +770,7 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
 {
     const FClip& Clip = *Effect.Clip;
     FMemoryReader Reader(Clip.Bytes);
+    auto* ImpactBloom = IsAxeImpact(Effect.Cue.Clip) ? GetWorld()->GetSubsystem<UTrainingBloomSubsystem>() : nullptr;
     int32 Visible = 0;
     for (int32 L = 0; L < Clip.Layers.Num(); ++L)
     {
@@ -837,6 +871,7 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
                 Part->SetWorldTransform(FTransform(Facing, Center - Facing.RotateVector(Scale * Pivot), Scale));
             }
         }
+        if (ImpactBloom) ImpactBloom->SetSample(*Part, Sample);
         Reader.Seek(Offset);
         float CustomUV = 0;
         int32 Vertices = 0, Indices = 0;
@@ -905,7 +940,8 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
             }
         }
         // These tracks append source normals for displacement or rim shading.
-        if (Layer == TEXT("A116_L36_LeiSky02") || Layer == TEXT("A117_L52_LeiSky02") ||
+        if (bAxeFlash || Layer == TEXT("A106_L53_Deep") ||
+            Layer == TEXT("A116_L36_LeiSky02") || Layer == TEXT("A117_L52_LeiSky02") ||
             Layer == TEXT("A105_L03_Lei01") || Layer == TEXT("A105_L04_Lei02") || Layer == TEXT("A105_L05_SawA") ||
             Layer == TEXT("Leap31_Stones") || Layer == TEXT("A112_L10_Wenli01") ||
             Layer == TEXT("A112_L14_StonePose01") || Layer == TEXT("A112_L15_StonePose02") || Layer == TEXT("A112_L17_StoneLizi"))
