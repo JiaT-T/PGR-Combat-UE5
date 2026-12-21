@@ -10,6 +10,21 @@
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/Character.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "TrainingBloomPass.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Materials/MaterialInterface.h"
+#include "Camera/CameraTypes.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "GlobalShader.h"
 #include "Modules/ModuleManager.h"
 #include "PixelShaderUtils.h"
@@ -159,6 +174,57 @@ static FScreenPassTexture Draw(FRDGBuilder& Graph, const FSceneView& View,
     return Output;
 }
 
+static TAutoConsoleVariable<int32> HeavyFraming(TEXT("pgr.ExbHeavyFraming"), 1,
+    TEXT("Attack42 Exb framing: 0 combat camera, 1 wheel shot, 2 log the shot."));
+
+static bool FrameHeavy(APlayerController& Player, FMinimalViewInfo& POV)
+{
+    const int32 Mode = HeavyFraming.GetValueOnGameThread();
+    if (!Mode) return false;
+    const auto* Character = Cast<ACharacter>(Player.GetPawn());
+    auto* Mesh = Character ? Character->GetMesh() : nullptr;
+    const auto* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+    const auto* Active = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+    static const FName Montage(TEXT("AM_EquippedAttack42"));
+    static const FName Weapon(TEXT("WeaponCase3"));
+    static const FName Pelvis(TEXT("Bip001Pelvis"));
+    if (!Active || Active->GetFName() != Montage) return false;
+    const float Time = Anim->Montage_GetPosition(Active);
+    if (Time < .10f || Time >= 1.92f || !Mesh->DoesSocketExist(Weapon) || !Mesh->DoesSocketExist(Pelvis)) return false;
+
+    // Track the live DG01 emitter on the axe, with the same local offset as the saw mesh.
+    const FTransform Socket = Mesh->GetSocketTransform(Weapon);
+    // The imported skeleton carries a scale of 100. VFX positions are already in centimetres.
+    // Match GetOrigin, which replaces the bone scale with the cue scale (1.0).
+    const FVector Center = Socket.TransformPositionNoScale(FVector(-107.1, 0., 0.));
+    const FVector Body = Mesh->GetSocketLocation(Pelvis);
+    const auto Ramp = [Time](float A, float B) { return FMath::SmoothStep(A, B, Time); };
+    // The wheel starts at 0.20 s. Hand back to the combat track at the 1.30 s ground cue.
+    const double Air = Ramp(.10f, .34f) * (1.0 - Ramp(.99f, 1.30f));
+    const double Detail = Ramp(.27f, .52f) * (1.0 - Ramp(.88f, 1.12f));
+    const double Turn = Ramp(.35f, .83f);
+    const double Orbit = Ramp(.14f, .47f) * (1.0 - Ramp(.815f, 1.28f));
+    const FRotator Angle(-54.0 + 4.0 * Turn, Player.GetControlRotation().Yaw + 46.0 + 45.0 * Turn,
+                         19.0 - 23.0 * Turn);
+    const FQuat Start = POV.Rotation.Quaternion();
+    const FQuat Rot = FQuat::Slerp(Start, Angle.Quaternion(), Orbit);
+    const FVector Focus = FMath::Lerp(Body, Center, .44 + (.12 - .03 * Turn) * Detail);
+    const double Distance = FMath::Lerp(430., 267. - 18. * Turn, Detail);
+    // Blend in camera space to keep the wheel in frame through the orbit and release.
+    const FVector Before = Start.UnrotateVector(POV.Location - Focus);
+    const FVector Arm = FMath::Lerp(Before, FVector(-Distance, 0., 0.), Air);
+    POV.Location = Focus + Rot.RotateVector(Arm);
+    POV.Rotation = Rot.Rotator();
+    const double Land = Ramp(1.12f, 1.34f) * (1.0 - Ramp(1.48f, 1.92f));
+    POV.Location += Land * (FVector::UpVector * 30. - 101. * Rot.GetForwardVector());
+    const bool bHidePanel = Time >= .20f && Time < 1.30f;
+    if (Mode > 1)
+        UE_LOG(LogTemp, Display, TEXT("EXB_HEAVY42 t=%.4f body=%s hub=%s normal=%s eye=%s view=%s fov=%.3f panel=%d"),
+            Time, *Body.ToString(), *Center.ToString(), *Socket.GetUnitAxis(EAxis::Z).ToString(),
+            *POV.Location.ToString(), *POV.Rotation.ToString(), POV.FOV, bHidePanel);
+    return bHidePanel;
+}
+
 class FCamera final : public FWorldSceneViewExtension
 {
     TStrongObjectPtr<UTexture2D> Grid, Mask, Table, CoreW, VeilW;
@@ -175,9 +241,37 @@ public:
         Table.Reset(LoadObject<UTexture2D>(nullptr,TEXT("/Game/OvernightPicture/TrainingCamera3/T_Camera3_Original_1024.T_Camera3_Original_1024")));
     }
 
+    // Hide the Exb ceiling in this view only. Collision and scene captures stay intact.
+    bool bAboveDeck = false;
+    TWeakObjectPtr<UStaticMeshComponent> Ceiling;
+    void SetupView(FSceneViewFamily&, FSceneView& View) override
+    {
+        if (!bAboveDeck || !View.bIsGameView || View.bIsSceneCapture || View.bIsReflectionCapture) return;
+        if (!Ceiling.IsValid())
+        {
+            static const FName SkyPanel(TEXT("SM_Exb_Ceiling"));
+            for (TActorIterator<AStaticMeshActor> It(GetWorld()); It; ++It)
+            {
+                auto* Part = It->GetStaticMeshComponent();
+                if (Part && Part->GetStaticMesh() && Part->GetStaticMesh()->GetFName() == SkyPanel)
+                {
+                    Ceiling = Part;
+                    break;
+                }
+            }
+        }
+        if (auto* Part = Ceiling.Get())
+        {
+            View.HiddenPrimitives.Add(Part->GetPrimitiveSceneId());
+            if (HeavyFraming.GetValueOnGameThread() > 1)
+                UE_LOG(LogTemp, Display, TEXT("EXB_HEAVY42_HIDE %s"), *Part->GetStaticMesh()->GetName());
+        }
+    }
+
     void SetupViewPoint(APlayerController* Player, FMinimalViewInfo& POV) override
     {
         Current = 0;
+        bAboveDeck = false;
         auto* ActiveWorld = GetWorld();
         auto* Client = ActiveWorld ? ActiveWorld->GetGameViewport() : nullptr;
         auto* Viewport = Client ? Client->Viewport : nullptr;
@@ -209,6 +303,7 @@ public:
         {
             return;
         }
+        bAboveDeck = FrameHeavy(*Player, POV);
         List.RemoveAt(Index);
         S.BloomIntensity = 0.f;
         Current = Mode;

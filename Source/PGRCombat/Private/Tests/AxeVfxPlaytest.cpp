@@ -341,7 +341,9 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
     if (!TestTrue(TEXT("Heavy axe attachment"), Mesh && Mesh->GetAnimInstance() && Mesh->DoesSocketExist(TEXT("WeaponCase3")))) return false;
     bool bLeap = false;
     GConfig->GetBool(TEXT("/Script/PGRCombat.NanamiLocalVfxComponent"), TEXT("bTrainingYellowLeap"), bLeap, GGameIni);
-    bLeap &= !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
+    // The leap is restricted to the ordinary training world, including when the Exb map has the same short name.
+    bLeap &= UWorld::RemovePIEPrefix(W->GetPackage()->GetName()) == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") &&
+        !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,W,PC,C,F,Folder,Mesh,Start=-1.0,At=0.0,Stage=0,Shot=0,
         bLeap,bOut=false,bBack=false,bMask=false,bExit=false,bOverlap=false,
         bEarlySaw=false,bLateSaw=false,bArc=false,bFlash=false,bGround=false,bLingering=false]() mutable{
@@ -409,11 +411,15 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
                     if (MID) Material = MID->Parent.Get();
                     if (!Material) continue;
                     const FName Name = Material->GetFName();
-                    const bool bThunder = Name == TEXT("M_Sword04Thunder");
+                    const bool bThunder = Name == TEXT("MI_A105_L12_XThunder");
                     bLingering |= Pos > 1.95f && (bThunder || Name.ToString().StartsWith(TEXT("MI_A105_")));
                     bGround |= Pos > 1.3f && Name.ToString().StartsWith(TEXT("MI_A106_"));
                     if (Pos < .25f || Pos > 1.25f) continue;
-                    bArc |= bThunder && Section->ProcVertexBuffer.ContainsByPredicate([](const FProcMeshVertex& V){ return V.UV1.Y > 0; });
+                    bArc |= bThunder && Part->GetComponentTransform().EqualsNoScale(Socket, .01) &&
+                        Section->ProcVertexBuffer.ContainsByPredicate([](const FProcMeshVertex& V)
+                        {
+                            return V.Color.G > 0 && V.Color.A > 0;
+                        });
                     bFlash |= Name == TEXT("MI_A105_L09_GlowB");
                     if (Part->GetComponentTransform().EqualsNoScale(Socket, .01))
                     {

@@ -42,6 +42,8 @@ namespace
     // Skill 130846 (Attack42) binds Atk42Fuzi to this socket. The legacy
     // Attack99_* asset names in the cue table still hold the original Atk42 meshes.
     constexpr TCHAR Axe42Fuzi[] = TEXT("Attack99_Axe");
+    // Only Attack42 uses the fixed-path arcs and view-facing glints. Attack64 shares the legacy cue.
+    constexpr TCHAR HeavyWheel[] = TEXT("Attack42_Axe");
     constexpr TCHAR RedImpact[] = TEXT("Attack12_Impact");
     constexpr TCHAR AxeWeapon[] = TEXT("AttackAxe_Weapon01");
     constexpr TCHAR LeapOut[] = TEXT("Attack31_Leap");
@@ -272,7 +274,7 @@ void UNanamiLocalVfxComponent::InitializeComponent()
             // In uncooked -game sessions the whole swing can finish before its first shader map arrives.
             if (FApp::CanEverRender())
             {
-                for (const TCHAR* Name : {Axe42Fuzi, LeapOut, LeapBack, YellowExit, RedImpact})
+                for (const TCHAR* Name : {Axe42Fuzi, HeavyWheel, LeapOut, LeapBack, YellowExit, RedImpact})
                 {
                     const bool bWeightOnly = FStringView(Name) == RedImpact;
                     if (bWeightOnly && !Bloom) continue;
@@ -723,7 +725,8 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_SKIP %s: missing Bip001Prop1"), *Cue.Clip);
         return;
     }
-    const FClip* Clip = GetClip(Cue.Clip);
+    const bool bHeavyWheel = Cue.Action == TEXT("Attack42") && Cue.Clip == Axe42Fuzi;
+    const FClip* Clip = GetClip(bHeavyWheel ? FString(HeavyWheel) : Cue.Clip);
     if (!Clip)
     {
         UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_SKIP %s: data unavailable"), *Cue.Clip);
@@ -755,7 +758,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const bool bOriginalBlade = UsesOvernightAttack02(Cue.Clip) && IsOvernightAttack02Layer(Layer);
         FString Path = bOriginalBlade
             ? FString::Printf(TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_%s.MI_FromOriginal_%s"), *Layer, *Layer)
-            : LayerMaterialPath(Scope, Asset);
+            : LayerMaterialPath(bHeavyWheel ? FString(HeavyWheel) : Scope, Asset);
 #if WITH_EDITOR
         if (Scope == TEXT("Attack03_SourceHeld") && !FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path)))
         {
@@ -785,7 +788,8 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const bool bAxeEdge = Cue.Clip.EndsWith(TEXT("_Ex")) &&
             (Layer.EndsWith(TEXT("_Saw")) || Layer.EndsWith(TEXT("_SawA")));
         Part->SetTranslucentSortPriority(bAxeEdge ? 70 + I : I);
-        if (const int32* Priority = SourceQueues.Find(SourceClip + TEXT("|") + Layer))
+        // The new clip already has the combined material and lightning draw order.
+        if (const int32* Priority = bHeavyWheel ? nullptr : SourceQueues.Find(SourceClip + TEXT("|") + Layer))
         {
             Part->SetTranslucentSortPriority(*Priority);
         }
@@ -811,7 +815,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         }
         ++Loaded;
     }
-    if (Cue.Clip == Sword04Charge || Cue.Clip == Axe42Fuzi)
+    if (Cue.Clip == Sword04Charge || (Cue.Clip == Axe42Fuzi && !bHeavyWheel))
     {
         if (WeaponThunderMaterial)
         {
@@ -1217,6 +1221,17 @@ void UNanamiLocalVfxComponent::UpdateAxe42(FPlayback& Fx, float DeltaSeconds) co
     if (Fx.Thunder && Camera)
     {
         Fx.Thunder->Tick(Weapon, Camera->GetCameraLocation(), Fx.Age, DeltaSeconds);
+    }
+
+    // Attack42 uses the render view in its glint material, including the Exb view extension.
+    // Keep the vertices in weapon space to avoid applying the camera rotation twice.
+    if (Fx.Cue.Action == TEXT("Attack42"))
+    {
+        for (const auto& Part : Fx.Layers)
+        {
+            if (Part.IsValid()) Part->SetWorldTransform(Weapon);
+        }
+        return;
     }
 
     // Atk42Fuzi/DG01 is at local Z -1.071 m. Only GlowA/B use View
