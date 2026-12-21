@@ -806,11 +806,14 @@ void UNanamiAbilityWidget::RefreshOrbs(const FNanamiOrbState& State)
 // 分色显示二段和一球三消，库存与亮星数量取自同一份快照。
 void UNanamiAbilityWidget::DisplayOrbs(const FNanamiOrbState& State)
 {
-    RedOrbIcon->SetVisibility(DisplayWhen(!State.bRedFollowUp));
-    RedOrbAlternate->SetVisibility(DisplayWhen(State.bRedFollowUp));
+    // 二段资格可能在库存耗尽后保留，图标与 resolveSignalOrb 的同色选招条件一致。
+    const bool bShowRedFollowUp = State.bRedFollowUp && State.RedStock > 0;
+    const bool bShowBlueFollowUp = State.bBlueFollowUp && State.BlueStock > 0;
+    RedOrbIcon->SetVisibility(DisplayWhen(!bShowRedFollowUp));
+    RedOrbAlternate->SetVisibility(DisplayWhen(bShowRedFollowUp));
     RedOrbTriplePing->SetVisibility(DisplayWhen(State.bRedTriplePing));
-    BlueOrbIcon->SetVisibility(DisplayWhen(!State.bBlueFollowUp));
-    BlueOrbAlternate->SetVisibility(DisplayWhen(State.bBlueFollowUp));
+    BlueOrbIcon->SetVisibility(DisplayWhen(!bShowBlueFollowUp));
+    BlueOrbAlternate->SetVisibility(DisplayWhen(bShowBlueFollowUp));
     BlueOrbTriplePing->SetVisibility(DisplayWhen(State.bBlueTriplePing));
 
     RedOrbStock->SetText(FText::AsNumber(State.RedStock));
