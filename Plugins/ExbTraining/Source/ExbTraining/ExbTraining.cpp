@@ -1,5 +1,7 @@
 #include "TrainingBloomPass.h"
 #include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
@@ -20,11 +22,32 @@
 #include "TextureResource.h"
 #include "UnrealClient.h"
 
+// Keep the pre-DOF input alive for this view only, within this render graph.
+struct FExbTranslucency
+{
+    TMap<const FSceneView*, FScreenPassTextureSlice> ByView;
+};
+RDG_REGISTER_BLACKBOARD_STRUCT(FExbTranslucency);
+
 namespace Exb
 {
+static TAutoConsoleVariable<int32> DynamicWeights(TEXT("pgr.ExbDynamic"), 3,
+    TEXT("Bloom inputs: 0 static only, 1 add pawn, 2 add translucent FX, 3 both"));
+
+static FScreenPassTexture RecordLayers(FRDGBuilder& Graph, const FSceneView& View,
+    const FPostProcessMaterialInputs& Inputs)
+{
+    const auto Layer = Inputs.GetInput(EPostProcessMaterialInput::SeparateTranslucency);
+    if (Layer.IsValid() && Layer.ViewRect.Width() > 1 && Layer.ViewRect.Height() > 1)
+    {
+        Graph.Blackboard.GetOrCreate<FExbTranslucency>().ByView.Add(&View, Layer);
+    }
+    return Inputs.ReturnUntouchedSceneColorForPostProcessing(Graph);
+}
+
 static TAutoConsoleVariable<int32> PassMode(TEXT("pgr.ExbView"), 1,
     TEXT("0 stock + original lookup, 1 composite, 2 scene weight, 3 threshold, 4 halo, ")
-    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR"));
+    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR, 8 dynamic sources (pawn/FX/sky), 9 coverage"));
 
 class FExbPackPS final : public FGlobalShader
 {
@@ -39,6 +62,11 @@ class FExbPackPS final : public FGlobalShader
         SHADER_PARAMETER_TEXTURE(Texture2D, VeilW)
         SHADER_PARAMETER_TEXTURE(Texture2D, CoreW)
         SHADER_PARAMETER_SAMPLER(SamplerState, GridSampler)
+        SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, Translucency)
+        SHADER_PARAMETER(FVector4f, LayerRect)
+        SHADER_PARAMETER(FVector3f, BodyMin)
+        SHADER_PARAMETER(FVector3f, BodyMax)
+        SHADER_PARAMETER(int32, DynamicMask)
         SHADER_PARAMETER(FVector3f, Eye)
         SHADER_PARAMETER(FVector2f, InvSize)
         SHADER_PARAMETER(FIntPoint, Origin)
@@ -64,6 +92,9 @@ IMPLEMENT_GLOBAL_SHADER(FExbDisplayPS, "/ExbTraining/Scene.usf", "DisplayPS", SF
 struct FState
 {
     FTextureRHIRef Grid, Mask, Table, CoreW, VeilW;
+    FVector3f BodyMin = FVector3f::ZeroVector;
+    FVector3f BodyMax = FVector3f::ZeroVector;
+    int32 MaskBits = 0;
     int32 Mode = 0;
 };
 
@@ -86,6 +117,14 @@ static FScreenPassTexture Draw(FRDGBuilder& Graph, const FSceneView& View,
     P->View = View.ViewUniformBuffer;
     P->SceneInput = Scene.TextureSRV;
     P->SceneZ = Depth;
+    P->BodyMin = State.BodyMin;
+    P->BodyMax = State.BodyMax;
+    P->DynamicMask = State.MaskBits;
+    const auto* Layers = Graph.Blackboard.Get<FExbTranslucency>();
+    const auto* Layer = Layers ? Layers->ByView.Find(&View) : nullptr;
+    P->Translucency = Layer ? Layer->TextureSRV : Scene.TextureSRV;
+    P->LayerRect = Layer ? FVector4f(Layer->ViewRect.Width(), Layer->ViewRect.Height(),
+        Layer->ViewRect.Min.X, Layer->ViewRect.Min.Y) : FVector4f(0,0,0,0);
     P->Eye = FVector3f(View.ViewMatrices.GetViewOrigin());
     P->Grid = State.Grid;
     P->Mask = State.Mask;
@@ -99,7 +138,7 @@ static FScreenPassTexture Draw(FRDGBuilder& Graph, const FSceneView& View,
     TShaderMapRef<FExbPackPS> Pack(Shaders);
     FPixelShaderUtils::AddFullscreenPass(Graph, Shaders, RDG_EVENT_NAME("Exb HDR and scene weights"),
         Pack, P, FIntRect(FIntPoint::ZeroValue,Size));
-    auto* Result = State.Mode == 2 ? Packed : BuildChain(Graph,View,Packed,State.Table,State.Mode);
+    auto* Result = (State.Mode == 2 || State.Mode >= 8) ? Packed : BuildChain(Graph,View,Packed,State.Table,State.Mode);
     auto Output = Inputs.OverrideOutput;
     if (!Output.IsValid())
     {
@@ -144,7 +183,7 @@ public:
         auto* Viewport = Client ? Client->Viewport : nullptr;
         const int32 Mode = PassMode.GetValueOnGameThread();
         if (!Viewport || Viewport->GetDisplayOutputFormat() != EDisplayOutputFormat::SDR_sRGB ||
-            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 7 ||
+            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 9 ||
             !CoreW.IsValid() || !CoreW->GetResource() || !CoreW->TextureReference.TextureReferenceRHI ||
             !VeilW.IsValid() || !VeilW->GetResource() || !VeilW->TextureReference.TextureReferenceRHI ||
             !Grid.IsValid() || !Mask.IsValid() || !Table.IsValid() ||
@@ -183,6 +222,34 @@ public:
         State.Mode = Current;
         if (Current)
         {
+            State.MaskBits = DynamicWeights.GetValueOnGameThread() & 3;
+            // Restrict the opaque approximation to the visible skeletal components.
+            // Do not use the actor bounds: they can include map-sized procedural VFX.
+            const auto* PC = GetWorld()->GetFirstPlayerController();
+            const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+            if (Pawn && !Pawn->IsHidden() && (State.MaskBits & 1))
+            {
+                FBox Bounds(ForceInit);
+                TInlineComponentArray<USkeletalMeshComponent*> Meshes(Pawn);
+                for (const auto* Mesh : Meshes)
+                {
+                    if (Mesh->IsVisible() && !Mesh->bHiddenInGame && Mesh->bRenderInMainPass &&
+                        Mesh->IsRegistered() && Mesh->GetSkeletalMeshAsset())
+                        Bounds += Mesh->Bounds.GetBox();
+                }
+                // Imported skinned bounds can include motion tracks from the full clip.
+                // Cap the region around the current root so background blocks cannot glow.
+                if (Bounds.IsValid)
+                {
+                    const FVector Extent(300.,300.,360.);
+                    Bounds = Bounds.Overlap(FBox::BuildAABB(Pawn->GetActorLocation(), Extent));
+                }
+                if (Bounds.IsValid)
+                {
+                    State.BodyMin = FVector3f(Bounds.Min);
+                    State.BodyMax = FVector3f(Bounds.Max);
+                }
+            }
             State.Grid = Grid->TextureReference.TextureReferenceRHI;
             State.Mask = Mask->TextureReference.TextureReferenceRHI;
             State.VeilW = VeilW->TextureReference.TextureReferenceRHI;
@@ -201,9 +268,14 @@ public:
     void SubscribeToPostProcessingPass(EPostProcessingPass Pass, const FSceneView& View,
         FPostProcessingPassDelegateArray& Callbacks, bool Enabled) override
     {
-        if (Pass != EPostProcessingPass::ReplacingTonemapper || !Enabled || !RenderState.Mode ||
+        if (!RenderState.Mode ||
             !View.bIsGameView || View.bIsSceneCapture || View.bIsReflectionCapture ||
             View.GetFeatureLevel() < ERHIFeatureLevel::SM5) return;
+        if (Pass == EPostProcessingPass::BeforeDOF && ((RenderState.MaskBits & 2) || RenderState.Mode == 9))
+        {
+            Callbacks.Add(FPostProcessingPassDelegate::CreateStatic(&RecordLayers));
+        }
+        if (Pass != EPostProcessingPass::ReplacingTonemapper || !Enabled) return;
         Callbacks.Add(FPostProcessingPassDelegate::CreateLambda(
             [State=RenderState](FRDGBuilder& Graph,const FSceneView& V,const FPostProcessMaterialInputs& Inputs)
             {

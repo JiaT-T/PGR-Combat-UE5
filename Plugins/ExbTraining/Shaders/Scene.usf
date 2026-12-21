@@ -2,6 +2,11 @@
 #include "/Engine/Private/Common.ush"
 
 Texture2D SceneZ;
+Texture2D Translucency;
+float4 LayerRect;
+float3 BodyMin;
+float3 BodyMax;
+int DynamicMask;
 Texture2D SceneInput;
 Texture2D Grid;
 Texture2D Mask;
@@ -13,8 +18,8 @@ float2 InvSize;
 int2 Origin;
 int Mode;
 
-// World-space reconstruction for the authored static surfaces only. Neither the
-// character nor non-migrated VFX are assigned a guessed opaque alpha.
+// Preserve the native static weights. Opaque character and merged translucent
+// weights below are Exb-only estimates, not a per-material Unity alpha buffer.
 float4 PackPS(float4 Position : SV_Position) : SV_Target0
 {
     int3 pixel = int3(Origin + int2(Position.xy),0);
@@ -30,9 +35,24 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
     float gridLine = Grid.Sample(GridSampler,uv*40).a;
     float mask = Mask.Sample(GridSampler,uv*float2(2,1) + float2(.05,.20)*View.GameTime).r;
     float a = saturate(gridLine*mask*2);
-    // Sky lies outside the stage slab. Its alpha was 0.19995 in the native draw.
-    bool sky = z <= 0 || any(abs(world.xy-float2(2229.89,4544.08))>float2(7511,7513));
+    // Mesh bounds from the source. The curved sky passes *inside* the slab's
+    // XY bounds at the exit. Only the floor/roof actually fill those corners.
+    bool inSlab = all(abs(world.xy-float2(2229.89,4544.08))<=float2(7511,7513));
+    bool deck = inSlab && (world.z<=1 || world.z>=1099);
+    bool structures = all(world.xy>=float2(-4486,-2540)) && all(world.xy<=float2(7221,9095));
+    bool sky = z <= 0 || (!deck && !structures);
     float w = sky ? .2 : 0;
+    float body = 0;
+    if ((DynamicMask & 1) && !sky && !deck && all(world>=BodyMin) && all(world<=BodyMax))
+    {
+        // Armour .04, skin/hair/blade .06 in the matching material records.
+        // Keep dark outlines out. Allow a stronger shoulder on gold trim only.
+        float peak = max(scene.r,max(scene.g,scene.b));
+        float gold = smoothstep(.10,.56,scene.r-scene.b)*smoothstep(.08,.45,scene.g);
+        body = smoothstep(.12,.36,peak) * (.038 + .012*smoothstep(.4,1.,peak) + .085*gold);
+        w = body;
+    }
+    float transmission = 1;
     // Corresponds to the two scene-only translucent draws. The source red
     // channel is the weight over transparent black, green is the measured opacity.
     float3 origin = float3(1948,-2741,414);
@@ -43,6 +63,7 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
     if (veilT > 0 && veilT <= 1 && all(coord>0) && all(coord<1))
     {
         float2 data = VeilW.SampleLevel(GridSampler,coord,0).rg;
+        transmission *= 1-data.g;
         w = data.r + (1-data.g)*w;
     }
     float coreT = (origin.y-Eye.y)/(abs(ray.y)>1e-4 ? ray.y : 1e-4);
@@ -53,10 +74,41 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
         float frame = fmod(floor(View.GameTime*12),120);
         coord = (clamp(coord,.004,.996)+float2(fmod(frame,12),floor(frame/12)))/float2(12,10);
         float2 data = CoreW.SampleLevel(GridSampler,coord,0).rg;
+        transmission *= 1-data.g;
         w = data.r + (1-data.g)*w;
     }
     if (t>0 && t<=1 && all(tile>=0) && all(tile<=1))
+    {
+        transmission *= 1-a;
         w = a*a + (1-a)*w;
+    }
+
+    // AfterDOF alpha stores background transmittance. Recover only the extra
+    // coverage on top of the existing grid and portal. An opaque backdrop
+    // makes division unreliable. Dark smoke should attenuate, not emit.
+    float fx = 0, coverage = 0;
+    if (LayerRect.x>1)
+    {
+        int2 samplePixel = int2(Position.xy * InvSize * LayerRect.xy + LayerRect.zw);
+        float4 layer = Translucency.Load(int3(samplePixel,0));
+        coverage = saturate(1-layer.a);
+        if ((DynamicMask & 2) && transmission > .04)
+        {
+            float extra = saturate(1-layer.a/transmission);
+            float3 radiance = max(0,layer.rgb*View.OneOverPreExposure);
+            float energy = max(radiance.r,max(radiance.g,radiance.b));
+            // Soft achromatic smoke has coverage too. Preserve bright gold edges
+            // while keeping broad, low-radiance plumes out of the highlight pass.
+            float source = energy / max(.01, coverage);
+            float glow = smoothstep(.26,1.15,source);
+            float chroma = (energy - min(radiance.r,min(radiance.g,radiance.b))) / max(.01,energy);
+            glow *= .48 + .52*max(smoothstep(.05,.32,chroma),smoothstep(1.1,2.0,source));
+            fx = extra * extra * glow;
+            w = fx + (1-extra)*w;
+        }
+    }
+    if (Mode == 8) return float4(body*5,fx,sky ? .2 : 0,1);
+    if (Mode == 9) return float4(coverage.xxx,1);
     if (Mode == 5) w = 0;
     return float4(scene,w);
 }
@@ -69,7 +121,7 @@ float4 DisplayPS(float4 Position : SV_Position) : SV_Target0
     int2 p = int2(Position.xy * DestToSource.xy + DestToSource.zw);
     float4 value = Result.Load(int3(p,0));
     if (Mode == 2) return float4(value.aaa,1);
-    if (Mode == 3 || Mode == 4) return float4(value.rgb,1);
+    if (Mode == 3 || Mode == 4 || Mode >= 8) return float4(value.rgb,1);
     float3 rgb = select(value.rgb <= .0031308, 12.92 * value.rgb, 1.055 * pow(max(value.rgb,0),1.0/2.4)-.055);
     return float4(saturate(rgb),1);
 }
