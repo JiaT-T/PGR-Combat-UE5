@@ -23,7 +23,8 @@ function resolveNanamiAction(combat: CombatComponent, command: string, phase: st
             return form ? resolveYellowOrb(form, phase) : "";
         }
         const shieldAxe = form?.GetWeaponForm() === ENanamiWeaponForm.ShieldAxe;
-        return resolveBasicAttack(phase, combat.GetActiveActionId(), shieldAxe, combat.HasBasicFollowUp());
+        return resolveBasicAttack(phase, combat.GetActiveActionId(), shieldAxe, combat.HasBasicFollowUp(),
+            phase === "Pressed" && combat.CanRestartBasicAttack());
     }
 
     if ((command === "RedOrb" || command === "BlueOrb") && phase === "Pressed") {

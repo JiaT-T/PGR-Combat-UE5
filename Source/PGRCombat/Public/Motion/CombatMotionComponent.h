@@ -54,6 +54,11 @@ public:
     bool HasBasicFollowUp() const { return BasicFollowUpChain.StartSeconds < BasicFollowUpChain.EndSeconds; }
     // 读取普攻专用窗口，其他指令沿用各自的衔接规则。
     ECombatChainWindow GetBasicFollowUpWindow() const;
+    // 只认本实例的续段截止点。窗前、未配置、播放已失效时均不算收势。
+    bool IsPastBasicFollowUpWindow() const
+    {
+        return HasBasicFollowUp() && GetActionMontagePosition() > BasicFollowUpChain.EndSeconds;
+    }
     // 判断已缓存的普攻是否到达可混入下一招的起点。
     bool HasReachedBasicFollowUpWindow() const;
     // 有此配置的动作只在自己的必杀窗口允许被替换。

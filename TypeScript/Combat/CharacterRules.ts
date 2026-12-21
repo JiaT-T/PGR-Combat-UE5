@@ -2,6 +2,7 @@ export interface CombatComponent {
     readonly RuleSetId: string;
     GetActiveActionId(): string;
     HasBasicFollowUp(): boolean;
+    CanRestartBasicAttack(): boolean;
     GetOwner(): {
         GetComponentByClass<T>(componentClass: unknown): T | undefined;
     };

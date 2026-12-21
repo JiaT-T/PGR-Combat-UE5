@@ -42,6 +42,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Combat")
     bool HasBasicFollowUp() const;
 
+    // 当前普攻已失去续段资格，允许新按键按当前形态重起首段。
+    UFUNCTION(BlueprintPure, Category = "Combat")
+    bool CanRestartBasicAttack() const;
+
     // 提交带有按键阶段的指令，并返回本次受理结果。
     UFUNCTION(BlueprintCallable, Category = "Combat")
     ECombatInputResult SubmitInput(ECombatCommand Command, ECombatInputPhase Phase, FVector WorldDirection = FVector::ZeroVector);

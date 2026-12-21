@@ -186,7 +186,8 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
             || (IsSignalOrb(Command) && IsSignalOrb(ActiveCommand));
         const ECombatChainWindow Window = bBasicFollowUp ? Motion->GetBasicFollowUpWindow()
             : Motion->GetChainWindow(IsYellowTap(Command, Phase));
-        if (!bCanChain || Window == ECombatChainWindow::Closed)
+        const bool bRestart = bBasicFollowUp && Phase == ECombatInputPhase::Pressed && CanRestartBasicAttack();
+        if (!bCanChain || (Window == ECombatChainWindow::Closed && !bRestart))
         {
             NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
             return ECombatInputResult::Rejected;
@@ -222,7 +223,8 @@ ECombatInputResult UCombatComponent::BeginBasicPress(FName TapAction)
     // 首段已经发动，松手只结束手势；若持续按住，达到阈值后按首段的衔接窗转重击。
     TapActionAtPress = bIdleLight ? NAME_None : TapAction;
     const ECombatChainWindow Window = HasBasicFollowUp() ? Motion->GetBasicFollowUpWindow() : Motion->GetChainWindow();
-    TapWindowInstanceId = !bIdleLight && Window != ECombatChainWindow::Closed ? ActiveInstanceId : 0;
+    // 盾斧的段号和资格都按按下时的游标记录，跨窗松开不重新选段。
+    TapWindowInstanceId = !bIdleLight && (Window != ECombatChainWindow::Closed || CanRestartBasicAttack()) ? ActiveInstanceId : 0;
     BasicPressedAt = GetWorld()->GetTimeSeconds();
     GetWorld()->GetTimerManager().SetTimer(BasicHoldTimer, this, &ThisClass::ConfirmBasicHold, BasicHoldThresholdSeconds, false);
     return bIdleLight ? ECombatInputResult::Started : ECombatInputResult::Buffered;
@@ -301,6 +303,12 @@ bool UCombatComponent::IsActionLocked() const
 bool UCombatComponent::HasBasicFollowUp() const
 {
     return ActiveInstanceId != 0 && Motion && Motion->HasBasicFollowUp();
+}
+
+bool UCombatComponent::CanRestartBasicAttack() const
+{
+    return ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::BasicAttack
+        && Motion && !Motion->RequiresFullPlayback() && Motion->IsPastBasicFollowUpWindow();
 }
 
 // 检查替换指令能否打断普攻，符合条件时由新动作接管实例。
