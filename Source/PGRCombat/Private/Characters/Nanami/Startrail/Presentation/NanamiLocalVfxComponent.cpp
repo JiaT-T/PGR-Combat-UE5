@@ -9,8 +9,11 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Async/Async.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "Engine/GameViewportClient.h"
 #include "HAL/FileManager.h"
@@ -247,6 +250,9 @@ void UNanamiLocalVfxComponent::InitializeComponent()
         if (Motion.IsValid())
         {
             Motion->OnMontageStarted.AddUObject(this, &ThisClass::OnMontageStarted);
+            // The first update after level travel can cross both 30 ms and 180 ms.
+            PrefetchUltimateClip(TEXT("Attack51_Start"));
+            PrefetchUltimateClip(TEXT("Attack51_Weapon"));
             // Both pulses can end before an on-demand shader compilation finishes.
             const FString Root = VfxRoot.Path / TEXT("Attack04_Charge/Native");
             Sword04FlashMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Flash.M_Sword04Flash")));
@@ -312,6 +318,12 @@ void UNanamiLocalVfxComponent::UninitializeComponent()
     Active.Reset();
     Pending.Reset();
     Cues.Reset();
+    ++LoadGeneration;
+    for (auto& Load : UltimateLoads)
+    {
+        if (Load.Value) Load.Value->CancelHandle();
+    }
+    UltimateLoads.Reset();
     Clips.Reset();
 #if WITH_EDITOR
     PreviewMaterials.Reset();
@@ -360,11 +372,19 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
     }
     Pending.Reset();
     bYellowHoldExitSeen = ActionId != TEXT("YellowHold");
+    const bool bUltimate = ActionId == TEXT("Attack51") || ActionId == TEXT("Attack52");
+    const bool bEnteringAxe = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowHold");
     for (int32 I = 0; I < Cues.Num(); ++I)
     {
         if (Cues[I].Action == ActionId)
         {
             Pending.Add(I);
+            if (bUltimate) PrefetchUltimateClip(Cues[I].Clip);
+        }
+        else if (bEnteringAxe && Cues[I].Action == TEXT("Attack52") && Cues[I].Clip != TEXT("Attack52_Impact"))
+        {
+            // The four opening cues land 30–120 ms into Attack52. Leave Impact for the cast.
+            PrefetchUltimateClip(Cues[I].Clip);
         }
     }
     if (!Pending.IsEmpty())
@@ -475,17 +495,68 @@ bool UNanamiLocalVfxComponent::ReadCues()
     return !Cues.IsEmpty();
 }
 
-// 索引本地打包的网格；缺失或不匹配的文件不能进入运行层。
+FString UNanamiLocalVfxComponent::LayerMaterialPath(const FString& Scope, const FString& Asset) const
+{
+    return FString::Printf(TEXT("%s/%s/Native/%s.%s"), *VfxRoot.Path, *Scope, *Asset, *Asset);
+}
+
+void UNanamiLocalVfxComponent::PrefetchUltimateClip(const FString& ClipName)
+{
+    if (UltimateLoads.Contains(ClipName)) return;
+    UltimateLoads.Add(ClipName);
+    const FString File = DataPath(ClipName + TEXT(".pgrfx"));
+    const TWeakObjectPtr<UNanamiLocalVfxComponent> WeakThis(this);
+    Async(EAsyncExecution::ThreadPool, [WeakThis, Generation = LoadGeneration, ClipName, File]()
+    {
+        // Only bytes and frame indices on the worker. Never touch a component or a UObject here.
+        auto Data = ReadClip(ClipName, File);
+        Async(EAsyncExecution::TaskGraphMainTick, [WeakThis, Generation, ClipName, Data = MoveTemp(Data)]() mutable
+        {
+            auto* Self = WeakThis.Get();
+            if (!Self || Generation != Self->LoadGeneration) return;
+
+            // A fast first input may already have used the synchronous fallback.
+            // Active playbacks keep raw pointers into Clips, so never replace that entry.
+            if (Data && !Self->Clips.Contains(ClipName))
+            {
+                Self->Clips.Add(ClipName, MoveTemp(Data));
+            }
+            const auto* Clip = Self->Clips.Find(ClipName);
+            if (!Clip)
+            {
+                Self->UltimateLoads.Remove(ClipName);
+                return;
+            }
+            TArray<FSoftObjectPath> Paths;
+            Paths.Reserve((*Clip)->Layers.Num());
+            for (const FString& Layer : (*Clip)->Layers)
+            {
+                Paths.Emplace(Self->LayerMaterialPath(ClipName, TEXT("MI_") + Layer));
+            }
+            auto Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
+            if (Handle) Self->UltimateLoads[ClipName] = MoveTemp(Handle);
+            else Self->UltimateLoads.Remove(ClipName);
+        });
+    });
+}
+
 const UNanamiLocalVfxComponent::FClip* UNanamiLocalVfxComponent::GetClip(const FString& ClipName)
 {
     if (const TUniquePtr<FClip>* Existing = Clips.Find(ClipName))
     {
         return Existing->Get();
     }
-    TUniquePtr<FClip> Clip = MakeUnique<FClip>();
     const FString ClipFile = UsesOvernightAttack02(ClipName)
         ? OriginalAttack02Path()
         : DataPath(ClipName + TEXT(".pgrfx"));
+    auto Clip = ReadClip(ClipName, ClipFile);
+    return Clip ? Clips.Add(ClipName, MoveTemp(Clip)).Get() : nullptr;
+}
+
+// 索引本地打包的网格；缺失或不匹配的文件不能进入运行层。
+TUniquePtr<UNanamiLocalVfxComponent::FClip> UNanamiLocalVfxComponent::ReadClip(const FString& ClipName, const FString& ClipFile)
+{
+    TUniquePtr<FClip> Clip = MakeUnique<FClip>();
     if (!FFileHelper::LoadFileToArray(Clip->Bytes, *ClipFile) || Clip->Bytes.Num() < 12)
     {
         return nullptr;
@@ -531,7 +602,7 @@ const UNanamiLocalVfxComponent::FClip* UNanamiLocalVfxComponent::GetClip(const F
     {
         return nullptr;
     }
-    return Clips.Add(ClipName, MoveTemp(Clip)).Get();
+    return Clip;
 }
 
 // 将参考坐标解释为角色朝向下的世界残留、地面或武器骨局部空间。
@@ -668,6 +739,8 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     // Weapon01 shares nine source materials and their sort order with Atk42Fuzi.
     auto* Bloom = GetWorld()->GetSubsystem<UTrainingBloomSubsystem>();
     const FString SourceClip = Cue.Clip == AxeWeapon ? FString(Axe42Fuzi) : Cue.Clip;
+    const auto* Load = UltimateLoads.Find(Cue.Clip);
+    const bool bReady = Load && *Load && (*Load)->HasLoadCompleted();
     int32 Loaded = 0;
     for (int32 I = 0; I < Clip->Layers.Num(); ++I)
     {
@@ -682,14 +755,23 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         const bool bOriginalBlade = UsesOvernightAttack02(Cue.Clip) && IsOvernightAttack02Layer(Layer);
         FString Path = bOriginalBlade
             ? FString::Printf(TEXT("/Game/OvernightPicture/Attack02Linear/MI_FromOriginal_%s.MI_FromOriginal_%s"), *Layer, *Layer)
-            : FString::Printf(TEXT("%s/%s/Native/%s.%s"), *VfxRoot.Path, *Scope, *Asset, *Asset);
+            : LayerMaterialPath(Scope, Asset);
 #if WITH_EDITOR
         if (Scope == TEXT("Attack03_SourceHeld") && !FPackageName::DoesPackageExist(FPackageName::ObjectPathToPackageName(Path)))
         {
             Path = FString::Printf(TEXT("/Game/LocalOnly/NanamiVfx/Attack03_SourceHeld/Native/%s.%s"), *Asset, *Asset);
         }
 #endif
-        UMaterialInterface* Material = bFlash ? Sword04FlashMaterial.Get() : LoadObject<UMaterialInterface>(nullptr, *Path);
+        UMaterialInterface* Material = bFlash ? Sword04FlashMaterial.Get() : nullptr;
+        if (bReady)
+        {
+            Material = Cast<UMaterialInterface>(FSoftObjectPath(Path).ResolveObject());
+        }
+        // Keep the original frame and layer even if streaming is late or a path failed.
+        if (!Material && !bFlash)
+        {
+            Material = LoadObject<UMaterialInterface>(nullptr, *Path);
+        }
         if (!Material)
         {
             UE_LOG(LogNanamiLocalVfx, Warning, TEXT("PGR_VFX_MISSING_MATERIAL %s"), *Path);

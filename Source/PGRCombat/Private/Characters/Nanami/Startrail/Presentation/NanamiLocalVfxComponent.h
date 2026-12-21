@@ -14,6 +14,7 @@ class USkeletalMeshComponent;
 class UCombatMotionComponent;
 struct FCombatMontagePlayback;
 struct FNanamiWeaponThunder;
+struct FStreamableHandle;
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
 class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride, public ITrainingCameraCurveProvider
@@ -98,6 +99,10 @@ private:
 
     // 首次播放匹配的蒙太奇时读取七实的特效时间线。
     bool ReadCues();
+    // 预读只准备资源，播放时机仍由当前蒙太奇的 Pending 决定。
+    void PrefetchUltimateClip(const FString& ClipName);
+    static TUniquePtr<FClip> ReadClip(const FString& ClipName, const FString& ClipFile);
+    FString LayerMaterialPath(const FString& Scope, const FString& Asset) const;
     // 读取几何快照并缓存帧索引。
     const FClip* GetClip(const FString& ClipName);
     // 将一条表现事件生成到世界、落地点或武器骨骼。
@@ -124,6 +129,9 @@ private:
     TArray<int32> Pending;
     TArray<FPlayback> Active;
     TMap<FString, TUniquePtr<FClip>> Clips;
+    // A null entry reserves a clip during its file read. Keep the handles across casts and GC.
+    TMap<FString, TSharedPtr<FStreamableHandle>> UltimateLoads;
+    uint32 LoadGeneration = 0;
     TWeakObjectPtr<USkeletalMeshComponent> CharacterMesh;
     TWeakObjectPtr<UAnimInstance> PlannedAnim;
     bool bYellowHoldExitSeen = true;
