@@ -52,8 +52,8 @@ YellowHoldExit,Attack48_Boom,0,Ground,0,0,0,1,World
 Attack51,Attack51_Start,0.03,Root,0,0,0,1,Action
 Attack51,Attack51_Weapon,0.18,Weapon2,0,0,0,1,Action
 Attack51,Attack51_Sweep,2.98,Root,0,0,0,1,Action
-Attack51,Attack51_Burst,4.8,World,0,0,0,1,World
-Attack52,Attack52_Impact,3.14,World,0,0,0,1,World
+Attack51,Attack51_Burst,4.5,World,0,0,0,1,World
+Attack52,Attack52_Impact,2.05,World,0,0,0,1,World
 Attack52,Attack52_Start,0.03,Root,0,0,0,1,Action
 Attack52,Attack52_Prop,0.12,Weapon,0,0,0,1,Action
 Attack52,Attack52_Left,0.1,LeftFoot,0,0,0,1,Action
