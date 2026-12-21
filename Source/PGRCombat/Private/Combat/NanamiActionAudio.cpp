@@ -59,6 +59,8 @@ namespace
         {TEXT("DodgeBack"), TEXT("AM_SwordDodgeBack"), 130818, 0.f, TEXT("Move2:ProjectileSpawn:f0"), 15024037, 2},
         {TEXT("DodgeTravel"), TEXT("AM_AxeDodgeTravel"), 130843, 0.f, TEXT("Move1:ProjectileSpawn:f0"), 15024036, 1},
         {TEXT("DodgeBack"), TEXT("AM_AxeDodgeBack"), 130844, 0.f, TEXT("Move2:ProjectileSpawn:f0"), 15024037, 2},
+        // 130846 Key[3] requests Atk42Fuzi on WeaponCase3. Attack64 requests the same effect at frame zero.
+        {TEXT("Attack42"), TEXT("AM_EquippedAttack42"), 130846, 4.f/20.f, TEXT("SkillEffect:f4"), 15024025, 61},
         {TEXT("Attack51"), TEXT("AM_EquippedAttack51"), 130837, 0.f, TEXT("OnSkill"), 254071, 70, TEXT("/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_01.SW_v_QiShiMX_053_01")},
         {TEXT("Attack51"), TEXT("AM_EquippedAttack51"), 130837, 0.f, TEXT("SkillEffect:f0"), 15024041, 64},
         {TEXT("Attack52"), TEXT("AM_EquippedAttack52"), 130836, 0.f, TEXT("OnSkill"), 254072, 71, TEXT("/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_02.SW_v_QiShiMX_053_02")},

@@ -7,7 +7,7 @@ if not exist "%~dp0PGRCombat.uproject" (echo PGRCombat.uproject missing & exit /
 if not defined PGR_QA_DDC set "PGR_QA_DDC=%~dp0DerivedDataCache"
 set "PGR_MODE="
 if /I "%~1"=="-effects" set "PGR_MODE=-OvernightAttack02OriginalGlow -S03OriginalSolids -YellowSourceCoverage -YellowMuteDerived"
-if /I "%~1"=="-economy" set "PGR_MODE=-PGRStudyYellowEconomy -PGRStudyStrictYellowEntry -PGRStudyAxeSettlement"
+if /I "%~1"=="-economy" set "PGR_MODE=-PGRStudyYellowEconomy"
 if /I "%~1"=="-reactions" set "PGR_MODE=-PGRAxeResolvedHit34 -PGRResolvedDownPreview -PGRResolvedRisePreview"
 if /I "%~1"=="-camera3" set "PGR_MODE=-OvernightCamera3=encoded"
 pushd "%~dp0" || exit /b 2

@@ -416,15 +416,14 @@ void UCombatComponent::OnOwnerInflictedDamage(float Damage, const UDamageType*, 
 {
     if (!FMath::IsFinite(Damage) || Damage <= 0.f || !DamagedActor || DamagedActor == GetOwner() ||
         DamageCauser != GetOwner() || ActiveCommand != ECombatCommand::BasicAttack ||
-        ActiveInstanceId == 0 || LastBasicSPEarnedInstance == ActiveInstanceId ||
-        !GetOwner()->FindComponentByClass<UNanamiFormComponent>()) return;
+        ActiveInstanceId == 0 || LastBasicSPEarnedInstance == ActiveInstanceId) return;
 
     static const TSet<FName> BasicActions = {TEXT("Attack01"), TEXT("Attack02"), TEXT("Attack03"), TEXT("Attack04"),
         TEXT("Attack61"), TEXT("Attack62"), TEXT("Attack63"), TEXT("Attack64")};
     if (!BasicActions.Contains(ActiveActionId)) return;
-#if !UE_BUILD_SHIPPING
-    if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>(); Form && Form->IsStudyAxeCommonHitSuppressed(ActiveInstanceId)) return;
-#endif
+    // Behavior1308 节点 1130 在取得强化资格时清除通用命中回能标志。
+    const auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+    if (!Form || Form->IsEnhancedAxeAction(ActiveInstanceId)) return;
     LastBasicSPEarnedInstance = ActiveInstanceId;
     AddUltimateSP(1);
 }

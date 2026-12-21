@@ -1,7 +1,9 @@
 #include "Combat/NanamiFormComponent.h"
 
 #include "Combat/CombatComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/GameStateBase.h"
@@ -21,10 +23,21 @@ namespace
     constexpr int32 MaxOverload = 300;
     constexpr int32 HeavyThreshold = 100;
     const FName AxeHeavy(TEXT("Attack42"));
-    const FName AxeSteps[] = {TEXT("Attack61"), TEXT("Attack62"), TEXT("Attack63"), TEXT("Attack64")};
-    constexpr int32 AxeStarCosts[] = {10, 25, 30, 35};
-    constexpr int32 AxeOverloadGains[] = {30, 75, 90, 105};
-    constexpr int32 AxeEnergyGains[] = {4, 8, 10, 12};
+    // 经典 SkillKeyframe 130853–130856，Behavior1308 的 130860/61/62 资源变化。
+    struct FAxeStep
+    {
+        FName Action;
+        int32 Frame;
+        int32 StarCost;
+        int32 OverloadGain;
+        int32 EnergyGain;
+    };
+    const FAxeStep AxeSteps[] = {
+        {TEXT("Attack61"),  6, 10,  30,  4},
+        {TEXT("Attack62"), 18, 25,  75,  8},
+        {TEXT("Attack63"), 15, 30,  90, 10},
+        {TEXT("Attack64"), 18, 35, 105, 12}
+    };
     const FName SwordToAxe(TEXT("YellowSwordToAxe"));
     const FName AxeToSword(TEXT("YellowAxeToSword"));
     const FName YellowHold(TEXT("YellowHold"));
@@ -60,6 +73,7 @@ void UNanamiFormComponent::BeginPlay()
 void UNanamiFormComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     GetWorld()->GetTimerManager().ClearTimer(HoldTimer);
+    EndAxeStep();
     if (Combat)
     {
         Combat->OnActionChanged.RemoveDynamic(this, &ThisClass::OnActionChanged);
@@ -81,17 +95,10 @@ bool UNanamiFormComponent::HasStarlightForSwordToAxe() const
     return TrainingMode && GameState && GameState->GameModeClass.Get() == TrainingMode;
 }
 
-// 每次新按住均检查五十星芒；同一次焚冲的内部续段不走此入口。
+// Behavior1308 1015422 仅检查新起手，同一次焚冲的内部续段不走此入口。
 bool UNanamiFormComponent::CanStartYellowHold() const
 {
-#if !UE_BUILD_SHIPPING
-    if (FParse::Param(FCommandLine::Get(), TEXT("PGRStudyStrictYellowEntry")))
-    {
-        return WeaponForm == ENanamiWeaponForm::SwordShield && Starlight >= RequiredStarlight;
-    }
-#endif
-    return WeaponForm == ENanamiWeaponForm::SwordShield
-        && (Starlight >= RequiredStarlight || (bCanSpendRemainder && Starlight > 0.f));
+    return WeaponForm == ENanamiWeaponForm::SwordShield && Starlight >= RequiredStarlight;
 }
 
 // 红蓝二段和之后的资源来源共用同一份星芒存量。
@@ -111,7 +118,6 @@ void UNanamiFormComponent::ConsumeStarlight(float Amount)
         SetResources(Starlight - Amount, Overload, bOverloadCharged);
         if (Starlight == 0.f)
         {
-            bCanSpendRemainder = false;
             RequestYellowExit();
         }
     }
@@ -138,13 +144,10 @@ bool UNanamiFormComponent::CanStartAxeHeavy() const
 
 bool UNanamiFormComponent::IsEnhancedAxeAction(int64 InstanceId) const
 {
-#if !UE_BUILD_SHIPPING
-    if (InstanceId != 0 && InstanceId == StudyAxeInstance) return bStudyAxeQualified;
-#endif
-    return InstanceId != 0 && InstanceId == EnhancedAxeInstanceId;
+    return InstanceId != 0 && InstanceId == AxeInstanceId && bAxeQualified;
 }
 
-void UNanamiFormComponent::SettleAxeAction(FName ActionId)
+void UNanamiFormComponent::BeginAxeAction(FName ActionId, int64 InstanceId)
 {
     if (WeaponForm != ENanamiWeaponForm::ShieldAxe)
     {
@@ -156,22 +159,60 @@ void UNanamiFormComponent::SettleAxeAction(FName ActionId)
         const float ConsumedOverload = Overload + Starlight;
         UE_LOG(LogTemp, Display, TEXT("Nanami heavy resource: Overload=%d Starlight=%.2f Effective=%.2f"),
             Overload, Starlight, ConsumedOverload);
-        bCanSpendRemainder = false;
         SetResources(0.f, 0, false);
         if (Combat) Combat->AddUltimateSP(30);
         return;
     }
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(AxeSteps); ++Index)
     {
-        if (ActionId == AxeSteps[Index] && Starlight >= AxeStarCosts[Index])
+        if (ActionId != AxeSteps[Index].Action || !Motion) continue;
+
+        AxeInstanceId = InstanceId;
+        PendingAxeStep = Index;
+        bAxeQualified = Starlight >= AxeSteps[Index].StarCost;
+        // 先推进实际蒙太奇，再读取标记，最后由战斗组件消费同帧的连段输入。
+        if (const ACharacter* Character = Cast<ACharacter>(GetOwner()))
         {
-            EnhancedAxeInstanceId = LastStartedInstanceId;
-            const int32 NewOverload = Overload + AxeOverloadGains[Index];
-            SetResources(Starlight - AxeStarCosts[Index], NewOverload, bOverloadCharged || NewOverload >= HeavyThreshold);
-            if (Combat) Combat->AddUltimateSP(AxeEnergyGains[Index]);
-            return;
+            AddTickPrerequisiteComponent(Character->GetMesh());
         }
+        Combat->AddTickPrerequisiteComponent(this);
+        SetComponentTickEnabled(true);
+        return;
     }
+}
+
+void UNanamiFormComponent::EndAxeStep()
+{
+    if (!AxeInstanceId) return;
+    if (const ACharacter* Character = Cast<ACharacter>(GetOwner()))
+    {
+        RemoveTickPrerequisiteComponent(Character->GetMesh());
+    }
+    if (Combat) Combat->RemoveTickPrerequisiteComponent(this);
+    AxeInstanceId = 0;
+    PendingAxeStep = INDEX_NONE;
+    bAxeQualified = false;
+    if (!HoldInstanceId && !UltimateReturnInstanceId) SetComponentTickEnabled(false);
+}
+
+void UNanamiFormComponent::AdvanceAxeStep()
+{
+    if (PendingAxeStep == INDEX_NONE || !Combat || !Motion || Combat->GetActiveInstanceId() != AxeInstanceId) return;
+    const FAxeStep& Step = AxeSteps[PendingAxeStep];
+    if (Combat->GetActiveActionId() != Step.Action) return;
+    bAxeQualified |= Starlight >= Step.StarCost;
+    const float Position = Motion->GetActionMontagePosition();
+    if (Position + UE_SMALL_NUMBER < Step.Frame / 20.f) return;
+
+    // 先关闭本实例的支付机会，资源通知可能重入。强化资格保留到本段结束。
+    PendingAxeStep = INDEX_NONE;
+    SetComponentTickEnabled(false);
+    if (!bAxeQualified || Starlight < Step.StarCost) return;
+    UE_LOG(LogTemp, Verbose, TEXT("Nanami axe marker action=%s id=%lld frame=%d position=%.5f"),
+        *Step.Action.ToString(), AxeInstanceId, Step.Frame, Position);
+    const int32 NewOverload = Overload + Step.OverloadGain;
+    SetResources(Starlight - Step.StarCost, NewOverload, bOverloadCharged || NewOverload >= HeavyThreshold);
+    Combat->AddUltimateSP(Step.EnergyGain);
 }
 
 // 焚冲攻击段按时间耗星，盾斧必杀在普攻缓冲开启时回切剑盾。
@@ -183,13 +224,11 @@ void UNanamiFormComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
         return;
     }
 
-#if !UE_BUILD_SHIPPING
-    if (StudyAxeInstance != 0)
+    if (PendingAxeStep != INDEX_NONE)
     {
-        StudyTickAxeReceipt();
+        AdvanceAxeStep();
         return;
     }
-#endif
     if (UltimateReturnInstanceId != 0)
     {
         if (Combat && Combat->GetActiveInstanceId() == UltimateReturnInstanceId
@@ -382,10 +421,7 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         }
         // 广播可能重入；先认领实例，再写资源或发送资源变更通知。
         LastStartedInstanceId = InstanceId;
-#if !UE_BUILD_SHIPPING
-        if (!StudyBeginAxeReceipt(ActionId, InstanceId))
-#endif
-        { SettleAxeAction(ActionId); }
+        BeginAxeAction(ActionId, InstanceId);
         if (ActionId == AxeUltimate)
         {
             UltimateReturnInstanceId = InstanceId;
@@ -416,16 +452,10 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
             SetWeaponForm(ENanamiWeaponForm::SwordShield);
         }
     }
-#if !UE_BUILD_SHIPPING
-    else if (StudyAxeInstance != 0 && InstanceId == StudyAxeInstance && Event != ECombatActionEvent::Rejected)
+    else if (AxeInstanceId != 0 && InstanceId == AxeInstanceId && Event != ECombatActionEvent::Rejected)
     {
-        StudyAxeInstance = 0;
-        StudyAxeIndex = INDEX_NONE;
-        bStudyAxeQualified = false;
-        bStudyAxeMarkerClosed = true;
-        if (!HoldInstanceId && !UltimateReturnInstanceId) SetComponentTickEnabled(false);
+        EndAxeStep();
     }
-#endif
     else if (ActionId == AxeUltimate && UltimateReturnInstanceId != 0 && InstanceId == UltimateReturnInstanceId
         && Event != ECombatActionEvent::Rejected)
     {
@@ -440,7 +470,6 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
 #if !UE_BUILD_SHIPPING
         bStudySourceHold=false; bStudyExit=true;
 #endif
-        bCanSpendRemainder = Starlight > 0.f;
         SetComponentTickEnabled(false);
         SetWeaponForm(ENanamiWeaponForm::SwordShield);
     }
@@ -455,43 +484,3 @@ void UNanamiFormComponent::SetWeaponForm(ENanamiWeaponForm NewForm)
         OnWeaponFormChanged.Broadcast(NewForm);
     }
 }
-
-#if !UE_BUILD_SHIPPING
-bool UNanamiFormComponent::StudyBeginAxeReceipt(FName ActionId, int64 InstanceId)
-{
-    if (StudyAxeInstance != 0 && StudyAxeInstance != InstanceId)
-    {
-        StudyAxeInstance=0; StudyAxeIndex=INDEX_NONE; bStudyAxeQualified=false; bStudyAxeMarkerClosed=true;
-        if (!UltimateReturnInstanceId && !HoldInstanceId) SetComponentTickEnabled(false);
-    }
-    int32 FightEvent=0;
-    FParse::Value(FCommandLine::Get(),TEXT("PGRStudyFightEvent="),FightEvent);
-    if (FightEvent!=0 || !FParse::Param(FCommandLine::Get(),TEXT("PGRStudyAxeSettlement")) || WeaponForm!=ENanamiWeaponForm::ShieldAxe || !Combat || !Motion) return false;
-    int32 Index=INDEX_NONE; for(int32 I=0;I<UE_ARRAY_COUNT(AxeSteps);++I) if(AxeSteps[I]==ActionId){Index=I;break;}
-    if (Index==INDEX_NONE) return false;
-    StudyAxeInstance=InstanceId; StudyAxeIndex=Index;
-    bStudyAxeQualified=Starlight>=AxeStarCosts[Index]; bStudyAxeMarkerClosed=false;
-    SetComponentTickEnabled(true);
-    UE_LOG(LogTemp,Display,TEXT("AXE_SOURCE begin %s id=%lld startStar=%.2f qualified=%d"),*ActionId.ToString(),InstanceId,Starlight,bStudyAxeQualified);
-    return true;
-}
-bool UNanamiFormComponent::IsStudyAxeCommonHitSuppressed(int64 InstanceId)
-{
-    if(!InstanceId || StudyAxeInstance!=InstanceId || !Combat || Combat->GetActiveInstanceId()!=InstanceId) return false;
-    StudyTickAxeReceipt();
-    return bStudyAxeQualified;
-}
-void UNanamiFormComponent::StudyTickAxeReceipt()
-{
-    if(StudyAxeIndex<0 || StudyAxeIndex>=UE_ARRAY_COUNT(AxeSteps) || !Combat || !Motion || Combat->GetActiveInstanceId()!=StudyAxeInstance || Combat->GetActiveActionId()!=AxeSteps[StudyAxeIndex]) return;
-    const int32 K=StudyAxeIndex;
-    if(!bStudyAxeMarkerClosed && Starlight>=AxeStarCosts[K]) bStudyAxeQualified=true;
-    const float Position=Motion->GetActionMontagePosition();
-    constexpr int32 Frames[]={6,18,15,18};
-    if(bStudyAxeMarkerClosed || Position+UE_SMALL_NUMBER<Frames[K]/20.f) return;
-    bStudyAxeMarkerClosed=true;
-    if(!bStudyAxeQualified || Starlight<AxeStarCosts[K]) return;
-    UE_LOG(LogTemp,Display,TEXT("AXE_SOURCE settle %s id=%lld f=%d position=%.5f"),*AxeSteps[K].ToString(),StudyAxeInstance,Frames[K],Position);
-    SettleAxeAction(AxeSteps[K]);
-}
-#endif

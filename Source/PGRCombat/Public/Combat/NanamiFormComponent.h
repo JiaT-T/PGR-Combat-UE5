@@ -66,7 +66,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Form")
     bool HasStarlightForSwordToAxe() const;
 
-    // 起手续轮必须重新按键，有残余时可再发动一轮。
+    // 每次长按新起手都需要剑盾形态和至少 50 点星芒。
     UFUNCTION(BlueprintPure, Category = "Form")
     bool CanStartYellowHold() const;
 
@@ -79,9 +79,6 @@ public:
 
     // 记录一次新的物理按下，并开始计长按阈值。
     void PressYellow();
-#if !UE_BUILD_SHIPPING
-    bool IsStudyAxeCommonHitSuppressed(int64 InstanceId);
-#endif
     // 识别短按松手，或结束本次已经启动的长按。
     void ReleaseYellow();
     // 丢弃未成立的手势，也可结束已启动的攻击。
@@ -98,7 +95,7 @@ protected:
     void BeginPlay() override;
     // 清理输入计时和对本角色的订阅。
     void EndPlay(const EEndPlayReason::Type Reason) override;
-    // 推进焚冲耗星和盾斧必杀的收势回切。
+    // 跟踪盾斧普攻标记、焚冲耗星和盾斧必杀的收势回切。
     void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
 private:
@@ -133,25 +130,22 @@ private:
 
     ENanamiWeaponForm WeaponForm = ENanamiWeaponForm::SwordShield;
     void SetResources(float NewStarlight, int32 NewOverload, bool bNewOverloadCharged);
-    void SettleAxeAction(FName ActionId);
+    void BeginAxeAction(FName ActionId, int64 InstanceId);
+    void AdvanceAxeStep();
+    void EndAxeStep();
     float Starlight = 0.f;
     int32 Overload = 0;
     bool bOverloadCharged = false;
-    bool bCanSpendRemainder = false;
     double YellowPressedAt = 0.0;
     bool bYellowPressed = false;
     bool bHoldThresholdReached = false;
     int64 LastStartedInstanceId = 0;
-    int64 EnhancedAxeInstanceId = 0;
+    int64 AxeInstanceId = 0;
+    int32 PendingAxeStep = INDEX_NONE;
+    bool bAxeQualified = false;
     int64 HoldInstanceId = 0;
 #if !UE_BUILD_SHIPPING
     void StudyAdvanceHoldEconomy();
-    bool StudyBeginAxeReceipt(FName ActionId, int64 InstanceId);
-    void StudyTickAxeReceipt();
-    int64 StudyAxeInstance = 0;
-    int32 StudyAxeIndex = INDEX_NONE;
-    bool bStudyAxeQualified = false;
-    bool bStudyAxeMarkerClosed = false;
     bool bStudySourceHold = false;
     bool bStudyExit = false;
     bool bStudySettling = false;
