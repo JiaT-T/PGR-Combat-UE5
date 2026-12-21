@@ -41,6 +41,8 @@ namespace
     const FName SwordToAxe(TEXT("YellowSwordToAxe"));
     const FName AxeToSword(TEXT("YellowAxeToSword"));
     const FName YellowHold(TEXT("YellowHold"));
+    const FName Separation(TEXT("Attack48"));
+    const FName SwordUltimate(TEXT("Attack51"));
     const FName AxeUltimate(TEXT("Attack52"));
 }
 
@@ -73,6 +75,8 @@ void UNanamiFormComponent::BeginPlay()
 void UNanamiFormComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     GetWorld()->GetTimerManager().ClearTimer(HoldTimer);
+    GetWorld()->GetTimerManager().ClearTimer(EmblemGrantTimer);
+    GetWorld()->GetTimerManager().ClearTimer(EmblemExpiryTimer);
     EndAxeStep();
     if (Combat)
     {
@@ -243,22 +247,28 @@ void UNanamiFormComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
     if (bStudySourceHold)
     {
         StudyAdvanceHoldEconomy();
-        if (IsYellowHoldExitSection(Motion->GetCurrentActionSection()))
-        {
-            SetWeaponForm(ENanamiWeaponForm::SwordShield);
-            SetComponentTickEnabled(false);
-        }
-        return;
     }
+    else
 #endif
     if (Motion->IsBeforeActionSection(Motion->GetExitSection()))
     {
         ConsumeStarlight(StarlightDrainPerSecond * DeltaTime);
+        return;
     }
-    else if (IsYellowHoldExitSection(Motion->GetCurrentActionSection()))
+
+    const FName Section = Motion->GetCurrentActionSection();
+    if (IsYellowHoldExitSection(Section) && Combat && Combat->GetActiveInstanceId() == HoldInstanceId
+        && Combat->GetActiveActionId() == YellowHold)
     {
-        SetWeaponForm(ENanamiWeaponForm::SwordShield);
         SetComponentTickEnabled(false);
+        // 130828/130835 共用 Attack48。64615–64617 只在实际收势时消费 1808560。
+        const bool bAward = Section == Separation && bSeparationRewardReady;
+        if (bAward)
+        {
+            bSeparationRewardReady = false;
+            Combat->AddUltimateSP(12); // 130862 L7
+        }
+        SetWeaponForm(ENanamiWeaponForm::SwordShield);
     }
 }
 
@@ -421,6 +431,11 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         }
         // 广播可能重入；先认领实例，再写资源或发送资源变更通知。
         LastStartedInstanceId = InstanceId;
+        // 必杀 CastMagic 190800 重新授予一层。按键、拒绝和重新接管均不重置。
+        if (ActionId == SwordUltimate || ActionId == AxeUltimate)
+        {
+            bSeparationRewardReady = true;
+        }
         BeginAxeAction(ActionId, InstanceId);
         if (ActionId == AxeUltimate)
         {
@@ -430,6 +445,15 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         else if (ActionId == YellowHold)
         {
             HoldInstanceId = InstanceId;
+            // 1015784 在起手成功后分流。已有徽记直接刷新，否则等待 130815 的 EndMagic。
+            if (bHasBlazingEmblem)
+            {
+                GrantOrRefreshBlazingEmblem();
+            }
+            else
+            {
+                GetWorld()->GetTimerManager().SetTimer(EmblemGrantTimer, this, &ThisClass::GrantOrRefreshBlazingEmblem, .05f, false);
+            }
 #if !UE_BUILD_SHIPPING
             int32 StudyFightEvent = 0;
             FParse::Value(FCommandLine::Get(),TEXT("PGRStudyFightEvent="),StudyFightEvent);
@@ -443,13 +467,11 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
             SetComponentTickEnabled(true);
             SetWeaponForm(ENanamiWeaponForm::ShieldAxe);
         }
-        else if (ActionId == SwordToAxe)
+        else if (ActionId == SwordToAxe || ActionId == AxeToSword)
         {
-            SetWeaponForm(ENanamiWeaponForm::ShieldAxe);
-        }
-        else if (ActionId == AxeToSword)
-        {
-            SetWeaponForm(ENanamiWeaponForm::SwordShield);
+            // OnSkill 130816 / 130812 → 64570，只在点黄成功时移除，Attack48 回剑不移除。
+            ClearBlazingEmblem();
+            SetWeaponForm(ActionId == SwordToAxe ? ENanamiWeaponForm::ShieldAxe : ENanamiWeaponForm::SwordShield);
         }
     }
     else if (AxeInstanceId != 0 && InstanceId == AxeInstanceId && Event != ECombatActionEvent::Rejected)
@@ -473,6 +495,30 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         SetComponentTickEnabled(false);
         SetWeaponForm(ENanamiWeaponForm::SwordShield);
     }
+}
+
+void UNanamiFormComponent::GrantOrRefreshBlazingEmblem()
+{
+    // Buff 130843 Limit=1，1015789 只重置该层剩余时间。
+    GetWorld()->GetTimerManager().SetTimer(EmblemExpiryTimer, this, &ThisClass::ClearBlazingEmblem, 10.f, false);
+    UE_LOG(LogTemp, Verbose, TEXT("Nanami emblem %s hold=%lld time=%.4f"),
+        bHasBlazingEmblem ? TEXT("refresh") : TEXT("grant"), HoldInstanceId, GetWorld()->GetTimeSeconds());
+    if (!bHasBlazingEmblem)
+    {
+        bHasBlazingEmblem = true;
+        OnBlazingEmblemChanged.Broadcast();
+    }
+}
+
+void UNanamiFormComponent::ClearBlazingEmblem()
+{
+    GetWorld()->GetTimerManager().ClearTimer(EmblemGrantTimer);
+    if (!bHasBlazingEmblem) return;
+    GetWorld()->GetTimerManager().ClearTimer(EmblemExpiryTimer);
+    bHasBlazingEmblem = false;
+    UE_LOG(LogTemp, Verbose, TEXT("Nanami emblem clear action=%s time=%.4f"),
+        *Combat->GetActiveActionId().ToString(), GetWorld()->GetTimeSeconds());
+    OnBlazingEmblemChanged.Broadcast();
 }
 
 // 武器和界面从同一份已生效的形态更新。

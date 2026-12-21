@@ -29,13 +29,13 @@ UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectIniti
 {
     if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51")))
     {
-        static const ConstructorHelpers::FObjectFinder<UTexture2D> AxeIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
-        UltimateAxeTexture = AxeIcon.Object;
+        static const ConstructorHelpers::FObjectFinder<UTexture2D> NormalIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
+        UltimateNormalTexture = NormalIcon.Object;
     }
     if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52")))
     {
-        static const ConstructorHelpers::FObjectFinder<UTexture2D> SwordIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52.T_Ultimate52"));
-        UltimateSwordTexture = SwordIcon.Object;
+        static const ConstructorHelpers::FObjectFinder<UTexture2D> EmblemIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate52.T_Ultimate52"));
+        UltimateEmblemTexture = EmblemIcon.Object;
     }
 }
 
@@ -272,6 +272,7 @@ void UNanamiAbilityWidget::NativeDestruct()
     {
         Form->OnWeaponFormChanged.RemoveDynamic(this, &ThisClass::RefreshForm);
         Form->OnResourcesChanged.RemoveAll(this);
+        Form->OnBlazingEmblemChanged.RemoveAll(this);
     }
     FormSource.Reset();
     Super::NativeDestruct();
@@ -290,12 +291,14 @@ void UNanamiAbilityWidget::OnPossessedPawnChanged(APawn* OldPawn, APawn* NewPawn
     {
         Previous->OnWeaponFormChanged.RemoveDynamic(this, &ThisClass::RefreshForm);
         Previous->OnResourcesChanged.RemoveAll(this);
+        Previous->OnBlazingEmblemChanged.RemoveAll(this);
     }
     FormSource = NewPawn ? NewPawn->FindComponentByClass<UNanamiFormComponent>() : nullptr;
     if (UNanamiFormComponent* Form = FormSource.Get())
     {
         Form->OnWeaponFormChanged.AddUniqueDynamic(this, &ThisClass::RefreshForm);
         Form->OnResourcesChanged.AddUObject(this, &ThisClass::RefreshResources);
+        Form->OnBlazingEmblemChanged.AddUObject(this, &ThisClass::RefreshUltimateIcon);
         RefreshForm(Form->GetWeaponForm());
     }
     OrbSource = Orbs;
@@ -661,14 +664,7 @@ void UNanamiAbilityWidget::RefreshForm(ENanamiWeaponForm Form)
     }
     bFormKnown = true;
     bLastFormWasAxe = bAxe;
-    if (UltimateIcon)
-    {
-        UTexture2D* Texture = bAxe ? UltimateAxeTexture.Get() : UltimateSwordTexture.Get();
-        if (Texture && UltimateIcon->GetBrush().GetResourceObject() != Texture)
-        {
-            UltimateIcon->SetBrushFromTexture(Texture, false);
-        }
-    }
+    RefreshUltimateIcon();
     for (UImage* Image : { YellowOrbIcon.Get(), SwordGaugeTrack.Get(), BasicAttackIcon.Get() })
     {
         if (Image)
@@ -686,6 +682,19 @@ void UNanamiAbilityWidget::RefreshForm(ENanamiWeaponForm Form)
     RefreshVitals();
     RefreshResources();
     if (const UWorld* World = GetWorld()) RefreshNativeHudEffects(World->GetTimeSeconds());
+}
+
+void UNanamiAbilityWidget::RefreshUltimateIcon()
+{
+    if (!UltimateIcon) return;
+    // 实战 UI 130801/130803 用 51，130802/130804 用 52。展示预览保留原有组合。
+    const bool bEmblem = ActivePreview ? ActivePreview != AxePreview
+        : FormSource.IsValid() && FormSource->HasBlazingEmblem();
+    UTexture2D* Texture = bEmblem ? UltimateEmblemTexture.Get() : UltimateNormalTexture.Get();
+    if (Texture && UltimateIcon->GetBrush().GetResourceObject() != Texture)
+    {
+        UltimateIcon->SetBrushFromTexture(Texture, false);
+    }
 }
 
 void UNanamiAbilityWidget::RefreshVitals()

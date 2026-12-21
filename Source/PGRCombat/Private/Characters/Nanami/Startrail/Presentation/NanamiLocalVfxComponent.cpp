@@ -4,6 +4,7 @@
 #include "Motion/CombatMotionComponent.h"
 #include "Motion/PGRAnimNotify_WorldNiagaraOnce.h"
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiActionAudio.h"
 #include "Combat/NanamiFormComponent.h"
 
 #include "Animation/AnimInstance.h"
@@ -753,6 +754,10 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     UE_LOG(LogNanamiLocalVfx, Display, TEXT("PGR_VFX_CUE %s %s t=%.3f anchor=%s pos=%s layers=%d/%d"),
         *Cue.Action.ToString(), *Cue.Clip, Cue.Seconds, *Cue.Anchor, *Effect.Origin.GetLocation().ToCompactString(), Loaded, Clip->Layers.Num());
     Active.Add(MoveTemp(Effect));
+    if (Cue.bRequiresEnhancedAxe && Loaded > 0)
+    {
+        NanamiActionAudio::OnEnhancedAxeEffect(*GetOwner(), Cue.Action, Cue.Clip, MontageId);
+    }
     // 仅在截图诊断中，将回归用例临时接管的 Pawn 设为镜头目标。
     if (APlayerController* Player = GetWorld()->GetFirstPlayerController())
     {

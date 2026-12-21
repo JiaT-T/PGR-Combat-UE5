@@ -62,6 +62,10 @@ public:
     bool CanStartAxeHeavy() const;
     FSimpleMulticastDelegate OnResourcesChanged;
 
+    // 经典普通战斗的 1308430 由成功焚冲授予，与收势回剑盾和必杀能量无关。
+    bool HasBlazingEmblem() const { return bHasBlazingEmblem; }
+    FSimpleMulticastDelegate OnBlazingEmblemChanged;
+
     // 查询点黄切盾斧的星芒条件，训练场可单独放宽这次短按。
     UFUNCTION(BlueprintPure, Category = "Form")
     bool HasStarlightForSwordToAxe() const;
@@ -144,6 +148,13 @@ private:
     int32 PendingAxeStep = INDEX_NONE;
     bool bAxeQualified = false;
     int64 HoldInstanceId = 0;
+    // 1808560 最多一层。单人训练场的一次角色生命周期只初始化一次。
+    bool bSeparationRewardReady = true;
+    void GrantOrRefreshBlazingEmblem();
+    void ClearBlazingEmblem();
+    bool bHasBlazingEmblem = false;
+    FTimerHandle EmblemGrantTimer;
+    FTimerHandle EmblemExpiryTimer;
 #if !UE_BUILD_SHIPPING
     void StudyAdvanceHoldEconomy();
     bool bStudySourceHold = false;

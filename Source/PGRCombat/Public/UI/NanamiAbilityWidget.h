@@ -73,6 +73,7 @@ private:
     // 随持械形态切换黄球图标。
     UFUNCTION()
     void RefreshForm(ENanamiWeaponForm Form);
+    void RefreshUltimateIcon();
     void RefreshResources();
     void RefreshVitals();
     void RefreshNativeHudEffects(double Now);
@@ -136,9 +137,9 @@ private:
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> UltimateIcon;
     UPROPERTY()
-    TObjectPtr<UTexture2D> UltimateAxeTexture;
+    TObjectPtr<UTexture2D> UltimateNormalTexture;
     UPROPERTY()
-    TObjectPtr<UTexture2D> UltimateSwordTexture;
+    TObjectPtr<UTexture2D> UltimateEmblemTexture;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> UltimateBack;
     UPROPERTY(meta = (BindWidgetOptional))

@@ -72,6 +72,15 @@ namespace
         {TEXT("Attack64"), TEXT("AM_EquippedAttack64"), 130856, 16.f/20.f, TEXT("Spawn:13085610"), 15024016, 27},
     };
 
+    APGRCombatCharacter* GetAudioPlayer(AActor& Owner)
+    {
+        static const bool bRequested = FParse::Param(FCommandLine::Get(), TEXT("audio"));
+        UWorld* World = Owner.GetWorld();
+        APGRCombatCharacter* Character = Cast<APGRCombatCharacter>(&Owner);
+        return bRequested && World && World->IsGameWorld() && World->GetNetMode() == NM_Standalone
+            && Character && Character->IsPlayerControlled() && Character->GetMesh() ? Character : nullptr;
+    }
+
     void Play(APGRCombatCharacter& Character, const FRoute& Route, int64 InstanceId, float Position)
     {
         const FString Name = FString::Printf(TEXT("Cue%d_Wave%d"), Route.Cue, Route.Wave);
@@ -145,13 +154,29 @@ namespace
     }
 }
 
+void NanamiActionAudio::OnEnhancedAxeEffect(AActor& Owner, FName ActionId, const FString& Clip, int32 MontageId)
+{
+    // 1015607 → 13085511.Effect → Atk63Ex。只跟随强化刀光生成，不订阅普攻起手或伤害。
+    static const FRoute Extra = {TEXT("Attack63"), TEXT("AM_EquippedAttack63"), 130855, 0.f,
+        TEXT("EffectSpawn:13085511"), 15024015, 26};
+    if (ActionId != Extra.Action || Clip != TEXT("Attack63_Ex")) return;
+    APGRCombatCharacter* Character = GetAudioPlayer(Owner);
+    if (!Character) return;
+    UCombatComponent* Combat = Owner.FindComponentByClass<UCombatComponent>();
+    UAnimInstance* Anim = Character->GetMesh()->GetAnimInstance();
+    const FAnimMontageInstance* Playback = Anim ? Anim->GetMontageInstanceForID(MontageId) : nullptr;
+    if (!Combat || Combat->GetActiveActionId() != ActionId || !Playback || !Playback->IsActive()
+        || !Playback->Montage || Playback->Montage->GetOutermost()->GetName() != FString(MontageRoot) + Extra.Montage)
+    {
+        return;
+    }
+    Play(*Character, Extra, Combat->GetActiveInstanceId(), Playback->GetPosition());
+}
+
 void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceId)
 {
-    static const bool bRequested = FParse::Param(FCommandLine::Get(), TEXT("audio"));
-    UWorld* World = Owner.GetWorld();
-    APGRCombatCharacter* Character = Cast<APGRCombatCharacter>(&Owner);
-    if (!bRequested || !World || !World->IsGameWorld() || World->GetNetMode() != NM_Standalone
-        || !Character || !Character->IsPlayerControlled() || !Character->GetMesh())
+    APGRCombatCharacter* Character = GetAudioPlayer(Owner);
+    if (!Character)
     {
         return;
     }
@@ -215,7 +240,7 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
     if (Pending)
     {
         Pending->Routes.Sort([](const FTimedRoute& A, const FTimedRoute& B) { return A.Position < B.Position; });
-        World->GetTimerManager().SetTimerForNextTick(
+        Character->GetWorld()->GetTimerManager().SetTimerForNextTick(
             FTimerDelegate::CreateWeakLambda(Character, [State = Pending.ToSharedRef()] { Advance(State); }));
     }
 }
