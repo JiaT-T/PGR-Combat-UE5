@@ -322,7 +322,8 @@ float AGardenerOpponent::TakeDamage(float Amount, const FDamageEvent& Event, ACo
     if (!Session || bDead || !Player.IsValid()) return 0.f;
     const int32 Applied = Session->AcceptDamage(Amount, Source, Causer);
     if (!Applied) return 0.f;
-    React(Lookup(Session->ReceivingMissile()), Session->IsDefeated());
+    if (!Session->bPeriodic || Session->IsDefeated())
+        React(Lookup(Session->ReceivingMissile()), Session->IsDefeated());
     // Only the real pawn notifies the instigator. No second damage or resource grant on the session.
     return Super::TakeDamage(Applied, Event, Source, Causer);
 }

@@ -83,6 +83,13 @@ public:
     int32 GetUltimateSkillId() const { return UltimateSkillId; }
     bool HasEmberEmblem() const;
     bool HasUltimateField() const;
+    int64 GetFieldCast() const { return FieldCast; }
+    double GetFieldStart() const { return FieldExpiresAt - 12.; }
+    FVector GetFieldCenter() const { return FieldCenter; }
+    bool IsFieldFire() const { return bBurningField; }
+    float GetBlazingFraction() const;
+    FSimpleMulticastDelegate OnHoldUnitPaid;
+    FSimpleMulticastDelegate OnUltimateFieldChanged;
     bool IsBurningField() const { return HasUltimateField() && bBurningField; }
     float GetFormShield() const { return FormShield; }
     float AbsorbFormDamage(float Damage);
@@ -218,6 +225,8 @@ private:
     bool bUltimateEffectApplied = false;
     bool bBurningField = false;
     double FieldExpiresAt = 0.0;
+    int64 FieldCast = 0;
+    FVector FieldCenter = FVector::ZeroVector;
     double EmberExpiresAt = 0.0;
     FTimerHandle HoldTimer;
 };

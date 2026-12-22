@@ -13,6 +13,7 @@
 #include "Combat/NanamiOrbComponent.h"
 #include "Components/AudioComponent.h"
 #include "Components/Button.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Components/CapsuleComponent.h"
@@ -1024,7 +1025,7 @@ namespace NanamiPresentation
             Wait(.28);
             Do([this]() {
                 Check(!Garden()->ActiveOriginalSkill && Garden()->GetPhaseName()==TEXT("Hit2") &&
-                    Target()->GetLostHealth()==600 && Combat->GetUltimateSP()==1, TEXT("Light opener interrupts a windup"));
+                    Target()->GetLostHealth()==720 && Combat->GetUltimateSP()==1, TEXT("Light opener interrupts a windup"));
                 Check(!Garden()->RequestAttack(2), TEXT("Cannot begin an attack during stun"));
             });
             Shot(TEXT("interrupt"));
@@ -1038,7 +1039,7 @@ namespace NanamiPresentation
             Idle();
             Pulse();
             GardenReady();
-            Do([this]() { Check(Target()->GetLostHealth()==600 && Combat->GetUltimateSP()==1 &&
+            Do([this]() { Check(Target()->GetLostHealth()==720 && Combat->GetUltimateSP()==1 &&
                 Garden()->GetContactCount()==0, TEXT("Both sides miss out of range")); });
         }
 
@@ -1094,7 +1095,7 @@ namespace NanamiPresentation
             Shot(TEXT("fall"));
             Do([this]() { Check(Garden()->GetHeight()==0.f, TEXT("Landed at floor")); });
             GardenReady();
-            Do([this]() { Check(Target()->GetHitCount()==2 && Target()->GetLostHealth()==2000,
+            Do([this]() { Check(Target()->GetHitCount()==2 && Target()->GetLostHealth()==2400,
                 TEXT("Blue mark resolves on the same pawn")); });
         }
 
@@ -1111,11 +1112,78 @@ namespace NanamiPresentation
             Wait(.25);
             Shot(TEXT("knockdown"));
             Wait(.3);
-            Do([this]() { Check(Garden()->GetPhaseName()==TEXT("Hitdown") && !Garden()->bDead,
-                TEXT("Final slam damages without restarting protected knockdown")); });
-            Steps.Add([this]() { return Garden()->GetPhaseName()==TEXT("Standup"); });
+            // With the Lv18 class skill and both SSS reductions the third contact
+            // takes the remaining 128 HP on a default 150k opponent. Also run at 1M.
+            Do([this]() {
+                int32 Health = 150000;
+                FParse::Value(FCommandLine::Get(), TEXT("GardenHP="), Health);
+                const int32 Total = 2 * 13224 + 3 * 61712;
+                const bool bLethal = Health <= Total;
+                Check(Target()->GetHitCount() == 5 && Target()->GetLostHealth() == FMath::Min(Health, Total) &&
+                    (bLethal ? Garden()->bDead && Garden()->bDeathEffectRequested :
+                        Garden()->GetPhaseName()==TEXT("Hitdown") && !Garden()->bDead),
+                    TEXT("Final slam kills or preserves protected knockdown"));
+            });
+            Steps.Add([this]() { return Garden()->bDead || Garden()->GetPhaseName()==TEXT("Standup"); });
             Shot(TEXT("stand"));
             GardenReady();
+        }
+
+        // Read the actual image slots after the post-combat UI tick. An exact
+        // segment boundary displays a full bar, and the last segment hides "xN".
+        void CheckEnemy(bool Visible)
+        {
+            if (!Hud) { Check(false, TEXT("Enemy HUD unavailable")); return; }
+            const auto* Base = Hud->GetWidgetFromName(TEXT("EnemyHpBg"));
+            const auto* Current = Hud->GetWidgetFromName(TEXT("EnemyCurHp"));
+            const auto* Count = Cast<UImage>(Hud->GetWidgetFromName(TEXT("EnemyHpCount")));
+            const auto* Armor = Hud->GetWidgetFromName(TEXT("EnemyArmorSlot"));
+            if (!Base || !Current || !Count || !Armor) { Check(false, TEXT("Missing enemy slots")); return; }
+            Check(Base->IsVisible() == Visible && Current->IsVisible() == Visible &&
+                Armor->IsVisible() == Visible, TEXT("Enemy bar visibility"));
+            Check(!Hud->GetWidgetFromName(TEXT("EnemyHeadBg")) &&
+                !Hud->GetWidgetFromName(TEXT("EnemyHeadDamage")) &&
+                !Hud->GetWidgetFromName(TEXT("EnemyHeadHp")), TEXT("No overhead enemy HP widgets"));
+            if (!Visible) { Check(!Count->IsVisible(), TEXT("No stale counter")); return; }
+            const auto* Receiver = Target();
+            if (!Receiver || Receiver->IsDefeated()) { Check(false, TEXT("Needs a live gardener")); return; }
+            const double Layers = 5. * Receiver->GetHealth() / Receiver->GetMaxHealth();
+            const int32 N = FMath::CeilToInt(Layers);
+            const auto Width = [](const UWidget* Image) { return CastChecked<UCanvasPanelSlot>(Image->Slot)->GetSize().X; };
+            Check(FMath::IsNearlyEqual(Width(Current) / Width(Base), Layers - N + 1., .00001), TEXT("Live HP fraction"));
+            Check(Count->IsVisible() == (N > 1) && (N == 1 ||
+                GetNameSafe(Count->GetBrush().GetResourceObject()) == FString::Printf(TEXT("T_HpCount%d"), N)),
+                TEXT("Live HP bar count"));
+        }
+
+        void EnemyHUD()
+        {
+            GardenReady();
+            Do([this]() { FindHud(); CheckEnemy(true); });
+            Shot(TEXT("before"));
+            Tap(EKeys::J, TEXT("Attack01"));
+            Steps.Add([this]() { return Target()->GetLostHealth() > 0; });
+            Wait(.10);
+            Do([this]() { CheckEnemy(true); });
+            Shot(TEXT("hit"));
+            Idle();
+            Do([this]() { Key(EKeys::Y,true); Key(EKeys::Y,false); });
+            GardenReady();
+            Wait(.4);
+            Do([this]() {
+                CheckEnemy(true);
+                Check(!Target()->GetLostHealth() && !Target()->GetStatus().ArmorLeft, TEXT("No stale HP or affix after Y"));
+            });
+            Shot(TEXT("reset"));
+            Do([this]() { Key(EKeys::T,true); Key(EKeys::T,false); });
+            Wait(.2);
+            Do([this]() { CheckEnemy(false); });
+            Shot(TEXT("removed"));
+            Do([this]() { Key(EKeys::T,true); Key(EKeys::T,false); });
+            GardenReady();
+            Wait(.4);
+            Do([this]() { CheckEnemy(true); });
+            Shot(TEXT("restored"));
         }
 
         void GardenDeath()
@@ -1129,6 +1197,7 @@ namespace NanamiPresentation
                     Target()->GetHitCount()==1 && Target()->GetLostHealth()==500 && !Garden()->RequestAttack(1),
                     TEXT("Overkill clamped, actor hidden and casts closed"));
             });
+            Do([this]() { FindHud(); CheckEnemy(false); });
             Shot(TEXT("dead"));
             Wait(1.15);
             Do([this]() { Check(Garden()->GetContactCount()==0 && Combat->GetCurrentLife()==Combat->GetMaxLife(),
@@ -1136,6 +1205,7 @@ namespace NanamiPresentation
             GardenReady();
             Do([this]() { Check(Target()->GetLostHealth()==0 && !Garden()->IsHidden() && Combat->GetUltimateSP()==1,
                 TEXT("Fresh body, player resources retained")); });
+            Do([this]() { CheckEnemy(true); });
             Shot(TEXT("reborn"));
             Do([this]() { Key(EKeys::T,true); Key(EKeys::T,false); });
             Wait(.18);
@@ -1526,7 +1596,7 @@ namespace NanamiPresentation
             Frame(.34f, TEXT("number"));
             Idle();
             Do([this]() {
-                Check(Target()->GetHitCount() == 1 && Target()->GetLostHealth() == 600 && Combat->GetUltimateSP() == 1,
+                Check(Target()->GetHitCount() == 1 && Target()->GetLostHealth() == 720 && Combat->GetUltimateSP() == 1,
                     TEXT("One real contact for 60 percent and one SP"));
                 Target()->AddActorWorldOffset(Pawn->GetActorForwardVector() * 3000.);
             });
@@ -1558,7 +1628,7 @@ namespace NanamiPresentation
             Idle();
             Wait(.85);
             Do([this]() {
-                Check(Target()->GetHitCount() == 2 && Target()->GetLostHealth() == 2000 &&
+                Check(Target()->GetHitCount() == 2 && Target()->GetLostHealth() == 2400 &&
                     !Combat->GetUltimateSP(), TEXT("Blue contact and one delayed burst, no basic credit"));
             });
             // The first follow-up window has expired. Re-open and spend while its mark is pending.
@@ -1567,7 +1637,7 @@ namespace NanamiPresentation
             Tap(EKeys::Two, TEXT("Attack22"));
             Idle();
             Do([this]() {
-                Check(Target()->GetHitCount() == 13 && Target()->GetLostHealth() == 4000 + 9 * 1173 &&
+                Check(Target()->GetHitCount() == 13 && Target()->GetLostHealth() == 4800 + 9 * 1408 &&
                     Combat->GetUltimateSP() == 12, TEXT("Blue triple, nine hits with SS bonus"));
             });
         }
@@ -1585,7 +1655,7 @@ namespace NanamiPresentation
             }
             Idle();
             Do([this]() {
-                Check(Target()->GetHitCount() == 10 && Target()->GetLostHealth() == 5100 &&
+                Check(Target()->GetHitCount() == 10 && Target()->GetLostHealth() == 6120 &&
                     Combat->GetUltimateSP() == 4, TEXT("Four basic attacks, ten contacts, SP once per instance"));
             });
             Shot(TEXT("done"));
@@ -1698,6 +1768,7 @@ NANAMI_SHOW_CASE(GardenGuard)
 NANAMI_SHOW_CASE(GardenDodge)
 NANAMI_SHOW_CASE(GardenAir)
 NANAMI_SHOW_CASE(GardenSmash)
+NANAMI_SHOW_CASE(EnemyHUD)
 NANAMI_SHOW_CASE(GardenDeath)
 NANAMI_SHOW_CASE(GardenRecoil)
 NANAMI_SHOW_CASE(GardenShield)

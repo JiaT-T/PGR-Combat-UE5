@@ -357,6 +357,7 @@ void UNanamiFormComponent::AdvanceHold()
         ++HoldUnits;
         SetResources(Starlight - 5.f, Overload, bOverloadCharged);
         Combat->AddUltimateSP(3);
+        OnHoldUnitPaid.Broadcast(); // 1015815 / 13083103 is independent of the 15 damage contacts.
         UE_LOG(LogTemp, Verbose, TEXT("Nanami hold id=%lld unit=%d pos=%.4f star=%.1f sp=%d"),
             HoldInstanceId, HoldUnits, Position, Starlight, Combat->GetUltimateSP());
         if (Starlight <= 0.f || HoldUnits >= 20) RequestYellowExit();
@@ -395,10 +396,13 @@ void UNanamiFormComponent::FinishUltimateEffect()
     if (bUltimateEffectApplied || !UltimateInstanceId) return;
     bUltimateEffectApplied = true;
     const double Now = GetWorld()->GetTimeSeconds();
+    FieldCast = UltimateInstanceId;
+    FieldCenter = GetOwner()->GetActorLocation();
     FieldExpiresAt = Now + 12.0;
     bBurningField = UltimateSkillId == 130839;
     if (bBurningField) EmberExpiresAt = Now + 15.0; // 130844 焰烬徽记。它不决定下次必杀的分支。
     ClearBlazingEmblem();
+    OnUltimateFieldChanged.Broadcast();
     UE_LOG(LogTemp, Display, TEXT("Nanami field id=%lld skill=%d burn=%d ember=%d"),
         UltimateInstanceId, UltimateSkillId, bBurningField, HasEmberEmblem());
 }
@@ -594,7 +598,9 @@ void UNanamiFormComponent::ResetTrainingForm()
     GetWorld()->GetTimerManager().ClearTimer(EmblemGrantTimer);
     GetWorld()->GetTimerManager().ClearTimer(EmblemExpiryTimer);
     ClearBlazingEmblem();
+    FieldCast = 0;
     FieldExpiresAt = EmberExpiresAt = 0.;
+    OnUltimateFieldChanged.Broadcast();
     bBurningField = bHeavySettled = bHeavyFullStar = bEnhancedSeparation = false;
     HeavySpent = HoldUnits = PendingAxeUltimateStacks = CastAxeUltimateStacks = UltimateSkillId = 0;
     bFirstSwitch = bFirstUltimate = bFirstEnhancedFourth = bSeparationRewardReady = true;
@@ -616,6 +622,12 @@ float UNanamiFormComponent::AbsorbFormDamage(float Damage)
     FormShield -= Absorbed;
     OnResourcesChanged.Broadcast();
     return Damage - Absorbed;
+}
+
+float UNanamiFormComponent::GetBlazingFraction() const
+{
+    if (!bHasBlazingEmblem || !GetWorld()) return 0.f;
+    return FMath::Clamp(GetWorld()->GetTimerManager().GetTimerRemaining(EmblemExpiryTimer) / 10.f, 0.f, 1.f);
 }
 
 void UNanamiFormComponent::GrantOrRefreshBlazingEmblem()

@@ -62,6 +62,8 @@ private:
     TMap<FString, int32> SourceQueues;
     FString DataPath(const FString& Filename) const;
     void OnMontageStarted(const FCombatMontagePlayback& Playback);
+    void SyncUltimateField();
+    TWeakObjectPtr<class UNanamiFormComponent> FieldSource;
     TWeakObjectPtr<UCombatMotionComponent> Motion;
 
     struct FCue

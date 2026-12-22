@@ -11,6 +11,11 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Tests/AutomationCommon.h"
+#include "Camera/TrainingPlayerController.h"
+#include "Training/NanamiTrainingTarget.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "UnrealClient.h"
 
 namespace NanamiCycle
 {
@@ -32,6 +37,19 @@ namespace NanamiCycle
         bool bDown = false;
         bool bFailed = false;
         int64 PreviousId = 0;
+        FString Proof;
+        int32 VideoFrame = 0;
+        bool bSequence = false;
+        bool bWatchRoute = false;
+        bool bCheckTransfer = false;
+        ANanamiTrainingTarget* Target() const
+        {
+            return CastChecked<ATrainingPlayerController>(PC)->GetTrainingTarget();
+        }
+        void Capture(const TCHAR* Label)
+        {
+            if (!bSequence && !Proof.IsEmpty()) FScreenshotRequest::RequestScreenshot(Proof / (FString(Label) + TEXT(".png")), true, false);
+        }
         double Now() const { return World->GetTimeSeconds(); }
         double Age() const { return Now() - At; }
         FName Action() const { return Combat->GetActiveActionId(); }
@@ -54,6 +72,8 @@ namespace NanamiCycle
                 bFailed = true;
                 return;
             }
+            FParse::Value(FCommandLine::Get(), TEXT("PGRProof="), Proof);
+            bSequence = !Proof.IsEmpty() && FParse::Param(FCommandLine::Get(), TEXT("PGRSequence"));
             At = Now();
             Delay(.35);
         }
@@ -76,6 +96,8 @@ namespace NanamiCycle
         bool Tick()
         {
             if (bFailed || !Steps.IsValidIndex(Index)) return true;
+            if (bSequence)
+                FScreenshotRequest::RequestScreenshot(Proof / FString::Printf(TEXT("frame%05d.png"), VideoFrame++), true, false);
             if (Age() > 13.) { Check(false, TEXT("Timed out")); return true; }
             if (Steps[Index]()) { ++Index; At = Now(); }
             return bFailed || !Steps.IsValidIndex(Index);
@@ -99,7 +121,10 @@ namespace NanamiCycle
         void Release(FKey K) { Do([this, K]() { Key(K, false); }); }
         void Fund()
         {
-            Do([this]() { Check(Star() == 0 && SP() == 0 && Balls().RedStock == 5 && Balls().BlueStock == 3, TEXT("Fresh entry")); });
+            Do([this]() {
+                Check(Star() == 0 && SP() == 0 && Balls().RedStock == 5 && Balls().BlueStock == 3, TEXT("Fresh entry"));
+                if (bWatchRoute) Capture(TEXT("entry"));
+            });
             Tap(EKeys::One, TEXT("Attack11"));
             Do([this]() { Check(Balls().RedStock == 5 && Balls().bRedFollowUp && !Balls().bBlueFollowUp && !SP(), TEXT("Free opening")); });
             Tap(EKeys::One, TEXT("Attack12"));
@@ -151,30 +176,42 @@ namespace NanamiCycle
             const bool Burn = Skill == 130839;
             Tap(EKeys::R, IsAxe ? TEXT("Attack52") : TEXT("Attack51"));
             Do([this, Skill, ExpectedStar, ExpectedBonus, Burn]() {
-                Check(Form->GetUltimateSkillId() == Skill && !SP() && Star() == ExpectedStar && Form->GetResourceBonusPercent(Id(), 20) == ExpectedBonus
+                const int32 Count = Burn && Target() ? Target()->GetStatus().Heat.Stacks() : 0;
+                const int32 Bonus = Burn && !Target() ? 0 : ExpectedBonus;
+                Check(Form->GetUltimateSkillId() == Skill && !SP() && Star() == ExpectedStar && Form->GetResourceBonusPercent(Id(), Count) == Bonus
                     && !Form->GetPendingAxeUltimateStacks() && Form->HasBlazingEmblem() == Burn, TEXT("Ultimate locked"));
             });
-            Steps.Add([this, Burn]() {
-                if (!Form->HasUltimateField()) return false;
+            Steps.Add([this, Burn, Captured=false]() mutable {
+                if (Form->GetFieldCast() != Id() || !Form->HasUltimateField())
+                {
+                    if (Age() >= 2.1 && !Captured) { Capture(TEXT("cinematic")); Captured = true; }
+                    return false;
+                }
                 Check(Form->IsBurningField() == Burn && (!Burn || Form->HasEmberEmblem()) && !Form->HasBlazingEmblem(), TEXT("Field"));
                 return true;
             });
+            if (bWatchRoute) WatchStatus(Burn);
+            if (bCheckTransfer) WatchTransfer();
             Idle();
             Do([this]() { Check(!Axe() && !Form->GetFormShield() && !Form->GetUltimateSkillId(), TEXT("Sword return")); });
         }
 
-        void Thunder()
+        void ThunderCast()
         {
             Fund();
             EnterAxe(39);
             Four(39, 16);
             Heavy(300, 4, 160, 80);
             Ultimate(130836, 100, 100);
+        }
+        void Thunder()
+        {
+            ThunderCast();
             EnterAxe(0);
             Four(0, 0);
             Do([this]() { Check(SP() == 34 && !Star() && Charge() == 300, TEXT("Second rotation without one-shot awards")); });
         }
-        void Burn()
+        void BurnCast()
         {
             Fund();
             Hold(EKeys::Three, TEXT("YellowHold"));
@@ -186,6 +223,8 @@ namespace NanamiCycle
                 {
                     Check(false, TEXT("Hold payment sequence")); return true;
                 }
+                if (Last != Units && Units == 4) Capture(TEXT("accumulate"));
+                if (Last != Units && Units == 16) Capture(TEXT("full"));
                 Last = Units;
                 if (Section == TEXT("Attack45") || Section == TEXT("Attack46"))
                 {
@@ -208,12 +247,108 @@ namespace NanamiCycle
             Release(EKeys::Three);
             Idle();
             Ultimate(130839, 100, 64);
+        }
+        void Burn()
+        {
+            BurnCast();
             Hold(EKeys::Three, TEXT("YellowHold"));
             Steps.Add([this]() { return Form->GetHoldUnits() >= 2; });
             Release(EKeys::Three);
             Idle();
             Do([this]() { Check(SP() == 12 + Form->GetHoldUnits() * 3 && Star() == 100 - 5 * Form->GetHoldUnits(),
                 TEXT("Ultimate restores only separation")); });
+        }
+        void WatchStatus(bool bBurn)
+        {
+            Do([this, bBurn]() {
+                if (!Target()) { Check(false, TEXT("Needs training opponent")); return; }
+                const auto& S = Target()->GetStatus();
+                Check(S.Heat.Stacks() == (bBurn ? 20 : 0) && S.Heat.IsBurning() == bBurn &&
+                    S.ArmorLeft > 0.f && (bBurn ? S.FireLeft : S.ThunderLeft) > 0.f && !SP(), TEXT("Route and debuffs"));
+                Capture(TEXT("field"));
+            });
+            Steps.Add([this,bBurn,Hits=-1,Lost=-1,Shot=false,BurnShot=0]() mutable {
+                if (Hits < 0) { Hits = Target()->GetHitCount(); Lost = Target()->GetLostHealth(); }
+                if (bBurn && !Proof.IsEmpty() && !bSequence)
+                {
+                    static constexpr double Times[] = { .06, .25, 1.2, 9.6, 10.1 };
+                    static const TCHAR* const Labels[] = { TEXT("release"), TEXT("flame"), TEXT("loop"), TEXT("last"), TEXT("off") };
+                    if (BurnShot < UE_ARRAY_COUNT(Times) && Age() >= Times[BurnShot])
+                    {
+                        const auto& Heat = Target()->GetStatus().Heat;
+                        Check(Heat.IsBurning() == (BurnShot < 4), TEXT("Burn FX interval"));
+                        Capture(Labels[BurnShot++]);
+                    }
+                }
+                if (!Shot && Age() >= 4.)
+                {
+                    Shot = true;
+                    Capture(TEXT("mid"));
+                    Check(!Target()->GetStatus().ThunderLeft && !Target()->GetStatus().FireLeft &&
+                        Target()->GetStatus().ArmorLeft > 0.f, TEXT("Field refreshes class skill only"));
+                }
+                if (Age() < 12.15) return false;
+                const auto& S = Target()->GetStatus();
+                Check(!Form->HasUltimateField() && !S.Heat.Stacks() && !S.Heat.IsBurning() && !SP() &&
+                    Target()->GetHitCount() == Hits && Target()->GetLostHealth() > Lost &&
+                    Target()->GetFieldHits() == 12 && Target()->GetBurnHits() == (bBurn ? 10 : 0),
+                    TEXT("All periodic damage without basic attack credit"));
+                Capture(TEXT("expired"));
+                return true;
+            });
+            Delay(4.5);
+            Do([this]() {
+                Check(!Target()->GetStatus().ArmorLeft && !Form->HasEmberEmblem(), TEXT("All effects expired"));
+                Capture(TEXT("clean"));
+            });
+            Delay(.2);
+        }
+        void StatusThunder() { bWatchRoute = true; ThunderCast(); }
+        void StatusBurn() { bWatchRoute = true; BurnCast(); }
+
+        // Preset-only fixtures. Test a short hold and a deliberately out-of-range receiver.
+        void ShortHold(bool bMiss)
+        {
+            Do([this,bMiss]() {
+                Check(Target() && Star() == 100, TEXT("Needs full-star preset and target"));
+                if (bMiss && Target()) Target()->SetActorLocation(Pawn->GetActorLocation() + FVector(16000.,0.,0.));
+            });
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() >= 4; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this,bMiss]() {
+                const int32 N = bMiss ? 0 : (Form->HasSSS() ? 8 : 4);
+                Check(Form->GetHoldUnits() == 4 && Target()->GetStatus().Heat.Stacks() == N &&
+                    !Target()->GetStatus().Heat.IsBurning(), TEXT("One deposit per in-range payment"));
+                Combat->SetUltimateSP(80);
+            });
+            Ultimate(130839, Form->HasSSS() ? 100 : 80, !bMiss && Form->HasSSS() ? 16 : 0);
+            Do([this,bMiss]() {
+                Check(Target()->GetStatus().Heat.IsBurning() == !bMiss && Target()->GetFieldHits() == (bMiss ? 0 : FMath::FloorToInt(Now() - Form->GetFieldStart()) + 1),
+                    TEXT("Empty ignition and field radius"));
+                Target()->Place(*Pawn);
+                Check(!Target()->GetStatus().Heat.Stacks() && !Target()->GetStatus().ArmorLeft &&
+                    !Target()->GetStatus().FireLeft, TEXT("Manual placement cleared status"));
+            });
+            Delay(1.1);
+            Do([this]() { Check(Target()->GetFieldHits() == 1 && !Target()->GetBurnHits(), TEXT("No field backfill")); });
+        }
+        void StatusPartial() { ShortHold(false); }
+        void StatusMiss() { ShortHold(true); }
+        void StatusTransfer() { bCheckTransfer = true; BurnCast(); }
+        void WatchTransfer()
+        {
+            Steps.Add([this]() { return Target()->IsDefeated(); });
+            Steps.Add([this]() { return !Target()->IsDefeated(); });
+            Do([this]() {
+                const auto& S = Target()->GetStatus();
+                Capture(TEXT("inherited"));
+                Check(S.Heat.IsBurning() && S.Heat.Stacks() == 20 && S.Heat.Remaining() < .95f &&
+                    !S.FireLeft && !S.ArmorLeft && !Target()->GetHitCount(), TEXT("Only the remaining burn transfers"));
+            });
+            Delay(1.2);
+            Do([this]() { Capture(TEXT("inheritedLoop")); Check(Target()->GetBurnHits() > 0 && !SP(), TEXT("Inherited burn deals damage")); });
         }
         void Rank()
         {
@@ -520,6 +655,11 @@ namespace NanamiCycle
 
 NANAMI_CYCLE_CASE(Thunder)
 NANAMI_CYCLE_CASE(Burn)
+NANAMI_CYCLE_CASE(StatusBurn)
+NANAMI_CYCLE_CASE(StatusThunder)
+NANAMI_CYCLE_CASE(StatusPartial)
+NANAMI_CYCLE_CASE(StatusMiss)
+NANAMI_CYCLE_CASE(StatusTransfer)
 NANAMI_CYCLE_CASE(Rank)
 NANAMI_CYCLE_CASE(Split)
 NANAMI_CYCLE_CASE(Matrix)

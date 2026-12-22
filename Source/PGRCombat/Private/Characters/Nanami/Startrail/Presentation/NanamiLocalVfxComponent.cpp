@@ -36,6 +36,7 @@ namespace
     const FName WeaponAnchor(TEXT("Bip001Prop2"));
     const FName SwordAnchor(TEXT("Bip001Prop1"));
     constexpr TCHAR Sword04Charge[] = TEXT("Attack04_Charge");
+    constexpr TCHAR StarField[] = TEXT("StarField");
     // Atk04Xuli/gua/HeibaishanA: one burst, startDelay 0.30 s, local Z 0.332 m.
     constexpr double Sword04BurstDelay = 0.30;
     constexpr double Sword04FlashOffsetCm = 0.332 * 100.0;
@@ -168,6 +169,9 @@ namespace
     void SetMaterialFrame(UMaterialInstanceDynamic& Material, const FString& Clip, const FString& Layer, int32 Frame)
     {
         Material.SetScalarParameterValue(TEXT("FxTime"), Frame / 60.0f);
+        // FxR5YongyechaoBuff/gua/Wenli01: XUvController scrolls the main texture.
+        if (Clip == StarField && Layer == TEXT("A200_L03_Wenli01"))
+            Material.SetVectorParameterValue(TEXT("MainST"), FLinearColor(4.f, .8f, 1.17f, -.5f * Frame / 60.f));
         if (Clip == TEXT("Attack01"))
         {
             static const TMap<FString, FVector4> Fade = {
@@ -263,6 +267,9 @@ void UNanamiLocalVfxComponent::InitializeComponent()
     const UWorld* World = GetWorld();
     if (World && World->IsGameWorld() && World->GetNetMode() != NM_DedicatedServer)
     {
+        FieldSource = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+        if (FieldSource.IsValid())
+            FieldSource->OnUltimateFieldChanged.AddUObject(this, &ThisClass::SyncUltimateField);
         Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
         if (Motion.IsValid())
         {
@@ -326,6 +333,8 @@ void UNanamiLocalVfxComponent::InitializeComponent()
 
 void UNanamiLocalVfxComponent::UninitializeComponent()
 {
+    if (FieldSource.IsValid()) FieldSource->OnUltimateFieldChanged.RemoveAll(this);
+    FieldSource.Reset();
     if (Motion.IsValid())
     {
         Motion->OnMontageStarted.RemoveAll(this);
@@ -400,6 +409,7 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
     Pending.Reset();
     bYellowHoldExitSeen = ActionId != TEXT("YellowHold");
     const bool bUltimate = ActionId == TEXT("Attack51") || ActionId == TEXT("Attack52");
+    if (bUltimate) PrefetchClip(StarField);
     const bool bSwitch = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowAxeToSword");
     if (PrepareSwitchEffects() && (ActionId == TEXT("Attack12") || ActionId == TEXT("Attack22")))
     {
@@ -601,9 +611,10 @@ TUniquePtr<UNanamiLocalVfxComponent::FClip> UNanamiLocalVfxComponent::ReadClip(c
     FMemoryReader Reader(Clip->Bytes);
     int32 Magic = 0, NumLayers = 0, NumFrames = 0;
     Reader << Magic << NumLayers << NumFrames;
+    // 13083615 / 13083815 共用 12 秒 FxR5YongyechaoBuff。
     // Atk52 的 Remaining 子树在第 308 帧才结束。原包中两种大招爆发的生命周期上限都是 7 秒。
     const bool bUltimateBurst = ClipName == TEXT("Attack51_Burst") || ClipName == TEXT("Attack52_Impact");
-    const int32 MaxFrames = bUltimateBurst ? 7 * 60 : 240;
+    const int32 MaxFrames = ClipName == StarField ? 12 * 60 : (bUltimateBurst ? 7 * 60 : 240);
     if (Magic != 0x31584650 || NumLayers < 1 || NumLayers > 64 || NumFrames < 1 || NumFrames > MaxFrames)
     {
         return nullptr;
@@ -1304,6 +1315,24 @@ void UNanamiLocalVfxComponent::UpdateAxe42(FPlayback& Fx, float DeltaSeconds) co
 }
 
 // 动作中断只撤销未触发事件和跟随层，落地残影按自己的时间自然退场。
+// Spawn only on the confirmed gameplay event. A new field replaces both
+// variants. It stays on the floor through montage changes and movement.
+void UNanamiLocalVfxComponent::SyncUltimateField()
+{
+    for (int32 I = Active.Num() - 1; I >= 0; --I)
+    {
+        if (Active[I].Cue.Clip != StarField) continue;
+        DestroyPlayback(Active[I]);
+        Active.RemoveAtSwap(I);
+    }
+    if (!FieldSource.IsValid() || !FieldSource->HasUltimateField() || !CharacterMesh.IsValid()) return;
+    FCue Cue;
+    Cue.Clip = StarField;
+    Cue.Anchor = TEXT("Ground");
+    StartCue(Cue, INDEX_NONE, 0.);
+    SetComponentTickEnabled(true);
+}
+
 void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
@@ -1327,7 +1356,10 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     {
         FPlayback& Fx = Active[I];
         const double PreviousAge = Fx.Age;
-        Fx.Age += DeltaTime;
+        if (Fx.Cue.Clip == StarField && FieldSource.IsValid())
+            Fx.Age = GetWorld()->GetTimeSeconds() - FieldSource->GetFieldStart();
+        else
+            Fx.Age += DeltaTime;
         const int32 Frame = FMath::FloorToInt(Fx.Age * 60.0 + 1e-5);
         const bool bWindowEnded = Fx.Cue.EndSeconds > 0 && bLive &&
             Current->GetPosition() - PlannedSectionStart >= Fx.Cue.EndSeconds;

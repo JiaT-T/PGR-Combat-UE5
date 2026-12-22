@@ -38,10 +38,11 @@ namespace NanamiStrike
         return DX * DX + DY * DY <= FMath::Square(Radius);
     }
 
-    int32 FWindow::Damage(int32 Attack, int32 BonusPercent) const
+    int32 FWindow::Damage(int32 Attack, int32 BonusPercent, int32 Shred, int32 Armor) const
     {
         // Zero-defence training profile. Round once per actual contact.
-        return FMath::RoundToInt32(double(Attack) * Ratio * (100 + BonusPercent) / 1000000.);
+        const double Scaled = double(Attack) * Ratio * (100 + BonusPercent) * (100 + Shred) * (100 + Armor);
+        return FMath::RoundToInt32(Scaled / 10000000000.);
     }
 
     void FTrack::Begin(int32 Skill, const FTransform& Origin)

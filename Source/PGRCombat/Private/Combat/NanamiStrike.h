@@ -14,7 +14,7 @@ namespace NanamiStrike
 
         bool IsExtra() const { return Magic >= 130872 && Magic <= 130875; }
         bool Contains(const FTransform& Origin, const FVector& Target, float Radius) const;
-        int32 Damage(int32 Attack, int32 BonusPercent) const;
+        int32 Damage(int32 Attack, int32 BonusPercent, int32 Shred = 0, int32 Armor = 0) const;
     };
 
     int32 ResolveSkill(FName Action, int32 Pings, int32 Ultimate);

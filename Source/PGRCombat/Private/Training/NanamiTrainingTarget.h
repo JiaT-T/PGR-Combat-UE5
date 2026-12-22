@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Camera/CameraModifier.h"
 #include "Combat/NanamiStrike.h"
+#include "Combat/NanamiStatus.h"
 #include "GameFramework/Actor.h"
 #include "NanamiTrainingTarget.generated.h"
 
@@ -54,7 +55,14 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual float TakeDamage(float Amount, const FDamageEvent& Event, AController* Source, AActor* Causer) override;
     int32 GetHitCount() const { return Hits; }
+    int32 GetHealth() const { return HP; }
+    int32 GetMaxHealth() const { return MaxHP; }
+    uint32 GetPlacementSerial() const { return PlacementSerial; }
+    double GetLastDamageTime() const { return LastDamageTime; }
     int32 GetLostHealth() const { return MaxHP - HP; }
+    const NanamiStrike::FReceiverStatus& GetStatus() const { return Status; }
+    int32 GetFieldHits() const { return FieldHits; }
+    int32 GetBurnHits() const { return BurnHits; }
 
 private:
     friend class AGardenerOpponent;
@@ -71,6 +79,8 @@ private:
     static constexpr int32 Attack = 1000;
     float Radius = 46.f;
     int32 HP = MaxHP;
+    uint32 PlacementSerial = 0;
+    double LastDamageTime = -100.;
     int32 Hits = 0;
     int64 Instance = 0;
     FName Section;
@@ -100,6 +110,14 @@ private:
     int32 MarkMagic = 0;
     int64 MarkSource = 0;
     bool bResolvingMark = false;
+    bool bPeriodic = false;
+    NanamiStrike::FReceiverStatus Status;
+    NanamiStrike::FUltimateField Field;
+    int32 FieldHits = 0;
+    int32 BurnHits = 0;
+    void AccumulateHeat();
+    void AdvanceStatus(float DeltaSeconds);
+    void ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordinal);
     void Contact(const NanamiStrike::FWindow& Window, int32 Frame, int32 Index, const FTransform& Emitter);
     void ReleaseImpact();
     void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied);

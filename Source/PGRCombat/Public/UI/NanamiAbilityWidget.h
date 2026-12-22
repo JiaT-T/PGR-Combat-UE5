@@ -7,6 +7,9 @@
 
 class UImage;
 class UTexture2D;
+class UCanvasPanel;
+class UFontFace;
+class ANanamiTrainingTarget;
 class UBorder;
 class UCombatComponent;
 class UNanamiHudPreview;
@@ -94,6 +97,27 @@ private:
     void RefreshResources();
     void RefreshVitals();
     void ConfigureVitals();
+    void LoadStatusTextures();
+    void LoadEnemyAssets();
+    void ConfigureEnemy(UCanvasPanel& Root);
+    void RefreshEnemy(const ANanamiTrainingTarget* Target);
+    void ConfigureStatus();
+    void RefreshStatus();
+    UPROPERTY() TArray<TObjectPtr<UTexture2D>> StatusTextures;
+    UPROPERTY() TArray<TObjectPtr<UTexture2D>> BurnTextures;
+    UPROPERTY(Transient) TArray<TObjectPtr<UImage>> StatusImages;
+    UPROPERTY() TArray<TObjectPtr<UTexture2D>> EnemyTextures;
+    UPROPERTY() TObjectPtr<UFontFace> EnemyTypeface;
+    UPROPERTY(Transient) TArray<TObjectPtr<UImage>> EnemyImages;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> EnemyName;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> HeatName;
+    TWeakObjectPtr<const ANanamiTrainingTarget> DisplayedEnemy;
+    uint32 DisplayedPlacement = 0;
+    TArray<int32, TInlineAllocator<3>> EnemyAffixes;
+    double EnemyShownAt = 0.;
+    double TrailStart = 0.;
+    double TrailFrom = 1.;
+    double DisplayedHealth = 1.;
     // 上次同步的战斗快照，仅用于判断是否需要更新原有贴图。
     struct FVitalsSnapshot
     {

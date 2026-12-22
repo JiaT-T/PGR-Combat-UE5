@@ -27,6 +27,8 @@
 UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
 {
+    LoadStatusTextures();
+    LoadEnemyAssets();
     if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51")))
     {
         static const ConstructorHelpers::FObjectFinder<UTexture2D> NormalIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
@@ -200,6 +202,7 @@ void UNanamiAbilityWidget::NativeConstruct()
         ActivePreview = AxePreview;
     }
     ConfigureVitals();
+    ConfigureStatus();
     RedOrbIcon->SetRenderOpacity(ActivePreview && ActivePreview->RedStock == 0 ? 0.45f : 1.0f);
     BlueOrbIcon->SetRenderOpacity(ActivePreview && ActivePreview->BlueStock == 0 ? 0.45f : 1.0f);
     ControllerSource = GetOwningPlayer();
@@ -388,6 +391,7 @@ void UNanamiAbilityWidget::SyncUltimateCinematic()
 void UNanamiAbilityWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    RefreshStatus();
     if (const UWorld* World = GetWorld())
     {
         if (DodgeCharge && UltimateSource.IsValid())
