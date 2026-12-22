@@ -1,0 +1,297 @@
+#include "Training/NanamiTrainingTarget.h"
+#include "Training/NanamiDefenseComponent.h"
+#include "Training/GardenerOpponent.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiOrbComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/DamageType.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/PackageName.h"
+#include "Motion/CombatMotionComponent.h"
+#include "Sound/SoundWave.h"
+
+namespace
+{
+    FTransform GroundPose(const ACharacter& Pawn)
+    {
+        return FTransform(FRotator(0., Pawn.GetActorRotation().Yaw, 0.), Pawn.GetActorLocation());
+    }
+}
+
+ANanamiTrainingTarget::ANanamiTrainingTarget()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    SetCanBeDamaged(true);
+    SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Anchor")));
+}
+
+void ANanamiTrainingTarget::Place(ACharacter& Player)
+{
+    ReleaseImpact();
+    Attacker = &Player;
+    Combat = Player.FindComponentByClass<UCombatComponent>();
+    Motion = Player.FindComponentByClass<UCombatMotionComponent>();
+    Form = Player.FindComponentByClass<UNanamiFormComponent>();
+    Orbs = Player.FindComponentByClass<UNanamiOrbComponent>();
+    if (!Combat.IsValid() || !Motion.IsValid() || !Form.IsValid() || !Orbs.IsValid())
+    {
+        Destroy();
+        return;
+    }
+    if (!Defense.IsValid())
+    {
+        Defense = UNanamiDefenseComponent::Attach(Player);
+        bSparring = FParse::Param(FCommandLine::Get(), TEXT("NanamiSpar"));
+    }
+    SetSparring(bSparring);
+    // Mesh -> resource payments -> strikes -> buffered transitions.
+    AddTickPrerequisiteComponent(Player.GetMesh());
+    AddTickPrerequisiteComponent(Form.Get());
+    Combat->AddTickPrerequisiteActor(this);
+    // Keep the fixed receiver exclusively for unattended regression tests.
+    // Legacy training shortcuts and manual T/Y placement always use the real opponent.
+#if WITH_DEV_AUTOMATION_TESTS
+    const bool bGarden = !(FParse::Param(FCommandLine::Get(), TEXT("NanamiTarget")) &&
+        FParse::Param(FCommandLine::Get(), TEXT("unattended")) &&
+        !FParse::Param(FCommandLine::Get(), TEXT("NanamiGardener")));
+#else
+    constexpr bool bGarden = true;
+#endif
+    if (HitSounds.IsEmpty())
+    {
+        // Local assets are optional in source-only checkouts. Resolve before the first strike.
+        for (int32 Wave : {33, 34, 35, 36, 38, 39})
+        {
+            const FString Path = FString::Printf(TEXT("/Game/NanamiAudition/02_Hit/Cue%d_Wave%d"), Wave < 38 ? 15024044 : 15024046, Wave);
+            auto* Sound = FPackageName::DoesPackageExist(Path) ? LoadObject<USoundWave>(nullptr, *Path) : nullptr;
+            HitSounds.Add(Sound);
+            // LoadObject alone leaves the first streaming chunk cold on the first hit.
+            if (Sound) UGameplayStatics::PrimeSound(Sound);
+        }
+    }
+    auto* PC = Cast<APlayerController>(Player.GetController());
+    if (!Camera.IsValid() && PC && PC->PlayerCameraManager)
+        Camera = Cast<UNanamiImpactCamera>(PC->PlayerCameraManager->AddNewCameraModifier(UNanamiImpactCamera::StaticClass()));
+    if (Camera.IsValid()) Camera->Clear();
+
+    // The practice partner starts to the side of the camera axis. Never steer
+    // the player or snap the opponent to an attack after placement.
+    FVector Position = GroundPose(Player).TransformPosition({185., bGarden ? 64. : 84., -Player.GetCapsuleComponent()->GetScaledCapsuleHalfHeight()});
+    if (bGarden)
+    {
+        // The player and the opponent share a training floor. A trace from
+        // 80 cm above the feet can start inside a transient effect or a hit volume.
+        // Even on a mid-air reset, never inherit the launch height of either pawn.
+        const auto* Movement = Player.GetCharacterMovement();
+        if (IsValid(Gardener)) Position.Z = Gardener->FloorHeight();
+        else if (Movement && Movement->CurrentFloor.IsWalkableFloor())
+            Position.Z = Movement->CurrentFloor.HitResult.ImpactPoint.Z + 2.;
+        else
+        {
+            FHitResult Ground;
+            const FCollisionQueryParams Query(SCENE_QUERY_STAT(GardenerGround), false, &Player);
+            if (GetWorld()->LineTraceSingleByObjectType(Ground, Position + FVector::UpVector * 80.,
+                Position - FVector::UpVector * 800., FCollisionObjectQueryParams(ECC_WorldStatic), Query) &&
+                Ground.IsValidBlockingHit() && Ground.ImpactNormal.Z > .7)
+                Position.Z = Ground.ImpactPoint.Z + 2.;
+        }
+    }
+    SetActorLocationAndRotation(Position, (Player.GetActorLocation() - Position).GetSafeNormal2D().Rotation());
+    if (bGarden && !PlaceGardener(Position))
+    {
+        UE_LOG(LogTemp, Error, TEXT("GARDEN supply missing; check 92210 mesh, corrected clips and plugin runtime files"));
+        Destroy();
+        return;
+    }
+    HP = MaxHP;
+    MarkMagic = 0;
+    MarkSource = 0;
+    DetonateAt = -1.;
+    Hits = 0;
+    LastSound = LastStop = -100.;
+    // Repositioning during an attack must not re-award the already consumed frames.
+    Instance = Combat->GetActiveInstanceId();
+    Section = Combat->GetActiveActionId();
+    if (Section == TEXT("YellowHold")) Section = Motion->GetCurrentActionSection();
+    Track.Begin(0, GroundPose(Player));
+    bCinematic = false;
+    UE_LOG(LogTemp, Display, TEXT("STRIKE target hp=%d atk=%d pos=%s"), HP, Attack, *Position.ToString());
+}
+
+void ANanamiTrainingTarget::EndPlay(const EEndPlayReason::Type Reason)
+{
+    ReleaseImpact();
+    if (IsValid(Gardener)) Gardener->Destroy();
+    Gardener = nullptr;
+    if (Combat.IsValid()) Combat->RemoveTickPrerequisiteActor(this);
+    if (Camera.IsValid())
+    {
+        Camera->Clear();
+        if (auto* PC = Cast<APlayerController>(GetOwner()); PC && PC->PlayerCameraManager)
+            PC->PlayerCameraManager->RemoveCameraModifier(Camera.Get());
+    }
+    Super::EndPlay(Reason);
+}
+
+void ANanamiTrainingTarget::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!Attacker.IsValid() || !Combat.IsValid() || !Motion.IsValid() || !Orbs.IsValid() || !Form.IsValid() ||
+        Attacker->GetController() != GetOwner())
+    {
+        Destroy();
+        return;
+    }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now >= ReleaseAt || Instance != Combat->GetActiveInstanceId()) ReleaseImpact();
+    if (HP <= 0 && !bCinematic && Now - DefeatedAt >= 2.)
+    {
+        Place(*Attacker.Get());
+        return;
+    }
+    if (Defense.IsValid() && Defense->IsDefeated())
+    {
+        MarkMagic = 0;
+        WarningLeft = 0.f;
+        return;
+    }
+    if (MarkMagic && HP && Now >= DetonateAt) DetonateMark();
+    AdvanceStrikes();
+    if (Gardener) UpdateOpponent(DeltaSeconds);
+    else UpdatePulses(DeltaSeconds);
+}
+
+// Only prevent attacks passing through the practice stand. Preserve sideways motion,
+// retreat, rotation, vertical travel and all motion outside the stand's footprint.
+FTransform ANanamiTrainingTarget::LimitAttackTravel(const FTransform& WorldMotion) const
+{
+    if (!HP || !Attacker.IsValid()) return WorldMotion;
+    const FTransform Pose = GroundPose(*Attacker.Get());
+    const FVector ToStand = Pose.InverseTransformPosition(GetActorLocation());
+    FVector Delta = Pose.InverseTransformVectorNoScale(WorldMotion.GetTranslation());
+    const float Clearance = Gardener ? Radius + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius() : 112.f;
+    if (ToStand.X <= 0. || FMath::Abs(ToStand.Y) > Clearance || Delta.X <= 0.) return WorldMotion;
+    Delta.X = FMath::Min(Delta.X, FMath::Max(0., ToStand.X - Clearance));
+    FTransform Result = WorldMotion;
+    Result.SetTranslation(Pose.TransformVectorNoScale(Delta));
+    return Result;
+}
+
+void ANanamiTrainingTarget::AdvanceStrikes()
+{
+    const int64 Active = Combat->GetActiveInstanceId();
+    const FName Action = Combat->GetActiveActionId();
+    const bool bHold = Action == TEXT("YellowHold");
+    const FName Current = bHold ? Motion->GetCurrentActionSection() : Action;
+    float Time = Active ? Motion->GetActionMontagePosition() : -1.f;
+    const bool bUltimate = Action == TEXT("Attack51") || Action == TEXT("Attack52");
+    const bool bHide = bUltimate && Time < (Action == TEXT("Attack51") ? 6.13f : 4.55f);
+    if (bCinematic != bHide)
+    {
+        bCinematic = bHide;
+        if (Gardener) Gardener->SetPresentationPaused(bHide);
+        if (Camera.IsValid()) Camera->Clear();
+    }
+    if (Active != Instance || Current != Section)
+    {
+        Instance = Active;
+        Section = Current;
+        const int32 Skill = NanamiStrike::ResolveSkill(Current, Orbs->GetCommittedPings(Active), Form->GetUltimateSkillId());
+        const FTransform Pose = GroundPose(*Attacker.Get());
+        Track.Begin(Skill, Pose);
+        // 13081003 / 13081103 at frame zero: a new opener can detonate the old mark.
+        if (HP && MarkMagic && (Skill == 130810 || Skill == 130811) &&
+            FVector::DistSquared2D(GetActorLocation(), Pose.TransformPosition({200.,0.,0.})) <= FMath::Square(1000.f + Radius))
+            DetonateMark();
+        if (Active) UE_LOG(LogTemp, Verbose, TEXT("STRIKE begin id=%lld action=%s section=%s skill=%d"),
+            Active, *Action.ToString(), *Current.ToString(), Skill);
+    }
+    if (!Active || Time < 0.f || !HP) return;
+    if (bHold)
+    {
+        float Start, End;
+        if (!Motion->GetActionSectionRange(Current, Start, End) || End <= Start) return;
+        Time -= Start;
+        if (Current == TEXT("Attack44") || Current == TEXT("Attack47")) Time *= 1.5f / (End - Start);
+    }
+    Track.Advance(Time * 20.f, GroundPose(*Attacker.Get()), GetActorLocation(), Radius, Form->IsEnhancedAxeAction(Active),
+        [this](const NanamiStrike::FWindow& W, int32 Frame, int32 Index, const FTransform& Emitter)
+        {
+            if (HP && Combat->GetActiveInstanceId() == Instance) Contact(W, Frame, Index, Emitter);
+        });
+}
+
+void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& W, int32 Frame, int32 Index, const FTransform& Emitter)
+{
+    // The S/SS/SSS axe bonus belongs only to the additional ray, never to the normal strike.
+    const bool bOrdinaryAxe = W.Skill >= 130853 && W.Skill <= 130856 && !W.IsExtra();
+    const int32 Bonus = bOrdinaryAxe || bResolvingMark ? 0 : Form->GetResourceBonusPercent(Instance);
+    ACharacter* Player = Attacker.Get();
+    AActor* Receiver = Gardener ? static_cast<AActor*>(Gardener.Get()) : this;
+    TGuardValue<int32> ScopedMissile(CurrentMissile, W.Missile);
+    TGuardValue<FVector> Forward(ImpactForward, Emitter.GetUnitAxis(EAxis::X));
+    TGuardValue<FVector> CenterPoint(ImpactCenter, Emitter.TransformPosition(FVector(W.Offset,0.,0.)));
+    const int32 Landed = FMath::RoundToInt(UGameplayStatics::ApplyDamage(Receiver, W.Damage(Attack, Bonus),
+        Player->GetController(), bResolvingMark ? Receiver : Player, UDamageType::StaticClass()));
+    if (Landed <= 0) return;
+    if (HP && (W.Missile == 13081102 || W.Missile == 13081002))
+    {
+        MarkSource = Instance;
+        MarkMagic = W.Skill == 130811 ? 130886 : 130888;
+        DetonateAt = GetWorld()->GetTimeSeconds() + .7;
+    }
+    ++Hits;
+    if (!bCinematic) PlayImpact(W, Index, Landed);
+    UE_LOG(LogTemp, Display, TEXT("STRIKE hit id=%lld skill=%d missile=%d frame=%d n=%d magic=%d rate=%d bonus=%d damage=%d hp=%d hits=%d sp=%d"),
+        bResolvingMark ? MarkSource : Instance, W.Skill, W.Missile, Frame, Index, W.Magic, W.Ratio, Bonus, Landed, HP, Hits, Combat->GetUltimateSP());
+}
+
+// 130818 / 64262–64277: the mark belongs to the receiver. In particular, releasing
+// a basic attack while the mark pops must not give that basic attack a free SP.
+void ANanamiTrainingTarget::DetonateMark()
+{
+    TGuardValue<bool> Guard(bResolvingMark, true);
+    const NanamiStrike::FWindow Pulse{130824, 13082405, MarkMagic, 0, 2, 0, 1, 2, 50, 0, 0, 0, 10000, 0, 30, 150, 15};
+    MarkMagic = 0;
+    Contact(Pulse, 0, 1, GroundPose(*Attacker.Get()));
+    const bool bInRange = FVector::DistSquared2D(Attacker->GetActorLocation(), GetActorLocation()) <=
+        FMath::Square(400.f + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius());
+    const bool bGuarded = bInRange && Orbs->TryGuardContact(Attacker.Get(), 13082404);
+    UE_LOG(LogTemp, Display, TEXT("STRIKE mark id=%lld magic=%d guard=%d"), MarkSource, Pulse.Magic, bGuarded);
+}
+
+float ANanamiTrainingTarget::TakeDamage(float Amount, const FDamageEvent& Event, AController* Source, AActor* Causer)
+{
+    if (Gardener) return 0.f;
+    const int32 Applied = AcceptDamage(Amount, Source, Causer);
+    return Applied ? Super::TakeDamage(Applied, Event, Source, Causer) : 0.f;
+}
+
+int32 ANanamiTrainingTarget::AcceptDamage(float Amount, AController* Source, AActor* Causer)
+{
+    const AActor* Receiver = Gardener ? static_cast<AActor*>(Gardener.Get()) : this;
+    if (!Attacker.IsValid() || (bResolvingMark ? Causer != Receiver : Causer != Attacker.Get()) || Source != Attacker->GetController() ||
+        !FMath::IsFinite(Amount) || Amount <= 0.f || HP <= 0) return 0;
+    const int32 Applied = FMath::RoundToInt(FMath::Min(Amount, float(HP)));
+    if (!Applied) return 0;
+    HP -= Applied;
+    if (!HP)
+    {
+        DefeatedAt = GetWorld()->GetTimeSeconds();
+        MarkMagic = 0;
+        WarningLeft = 0.f;
+    }
+    return Applied;
+}

@@ -1,0 +1,245 @@
+#include "Training/NanamiDefenseComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Camera/TrainingPlayerController.h"
+#include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiOrbComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
+#include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Motion/CombatMotionComponent.h"
+#include "Motion/NanamiSourceReaction.h"
+#include "Training/NanamiTrainingTarget.h"
+#include "Training/GardenerOpponent.h"
+#include "UObject/ConstructorHelpers.h"
+
+UNanamiDefenseComponent::UNanamiDefenseComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> Sword(
+        TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/BaseLayer/Death.Death"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> Axe(
+        TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/Layer1/Death.Death"));
+    SwordDeath = Sword.Object;
+    AxeDeath = Axe.Object;
+}
+
+UNanamiDefenseComponent* UNanamiDefenseComponent::Attach(ACharacter& Pawn)
+{
+    if (auto* Existing = Pawn.FindComponentByClass<UNanamiDefenseComponent>()) return Existing;
+    auto* Defense = NewObject<UNanamiDefenseComponent>(&Pawn);
+    Defense->RegisterComponent();
+    return Defense;
+}
+
+void UNanamiDefenseComponent::BeginPlay()
+{
+    Super::BeginPlay();
+    Player = CastChecked<ACharacter>(GetOwner());
+    Combat = Player->FindComponentByClass<UCombatComponent>();
+    Motion = Player->FindComponentByClass<UCombatMotionComponent>();
+    Orbs = Player->FindComponentByClass<UNanamiOrbComponent>();
+    Form = Player->FindComponentByClass<UNanamiFormComponent>();
+    for (bool bAxe : {false, true})
+        for (int32 Id : {22, 23}) Clips.Add(UNanamiSourceReaction::FindResolvedSequence(Id, bAxe));
+}
+
+void UNanamiDefenseComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+    ReleasePause();
+    RestoreWeapons();
+    Super::EndPlay(Reason);
+}
+
+// Normal and perfect dodges both use the opening 100061 beat. Only 100062 -> 100068
+// keeps the opponent slowed afterwards. The attacker's own clocks never drive the stand.
+float UNanamiDefenseComponent::GetThreatRate() const
+{
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now < SlowUntil) return .1f;
+    return Now < MatrixUntil ? .05f : 1.f;
+}
+
+float UNanamiDefenseComponent::MatrixRemaining() const
+{
+    return float(FMath::Max(0., MatrixUntil - GetWorld()->GetTimeSeconds()));
+}
+
+void UNanamiDefenseComponent::ReleasePause()
+{
+    if (PausedInstance == INDEX_NONE) return;
+    auto* Anim = IsValid(Player) && Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr;
+    if (auto* Instance = Anim ? Anim->GetMontageInstanceForID(PausedInstance) : nullptr)
+        if (FMath::IsNearlyEqual(Instance->GetPlayRate(), RateBeforePause * .1f))
+            Instance->SetPlayRate(RateBeforePause);
+    PausedInstance = INDEX_NONE;
+}
+
+void UNanamiDefenseComponent::ImpactPause()
+{
+    ReleasePause();
+    SlowUntil = GetWorld()->GetTimeSeconds() + .2;
+    auto* Anim = Player->GetMesh()->GetAnimInstance();
+    auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
+    if (!Instance || !Combat->IsDodging()) return;
+    RateBeforePause = Instance->GetPlayRate();
+    PausedInstance = Instance->GetInstanceID();
+    Instance->SetPlayRate(RateBeforePause * .1f);
+}
+
+void UNanamiDefenseComponent::EnterMatrix()
+{
+    ImpactPause();
+    MatrixUntil = SlowUntil + 3.;
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE matrix id=%lld slow=0.2/0.10 field=3.0/0.05 cooldown=%.2f"),
+        Combat->GetActiveInstanceId(), Orbs->GetMatrixCooldown());
+}
+
+bool UNanamiDefenseComponent::AvoidContact(const AActor* Source)
+{
+    if (bDefeated) return true;
+    const FName Action = Combat->GetActiveActionId();
+    if (Action == TEXT("Attack51") || Action == TEXT("Attack52")) return true;
+    if (!Combat->IsDodging()) return false;
+    // Skill 130817/18/43/44: 100090 at start, 100094 clears it on frame 8 or on exit.
+    const float Position = Motion->GetActionMontagePosition();
+    if (Position < 0.f || Position >= .4f - UE_SMALL_NUMBER) return false;
+    if (IsValid(Source) && Source != Player && DodgedInstance != Combat->GetActiveInstanceId())
+    {
+        DodgedInstance = Combat->GetActiveInstanceId();
+        const bool bPerfect = Orbs->TryGrantMatrixPing();
+        if (!bPerfect)
+        {
+            ImpactPause();
+        }
+        UE_LOG(LogTemp, Display, TEXT("DEFENSE dodge id=%lld time=%.4f perfect=%d"), DodgedInstance, Position, bPerfect);
+    }
+    return true;
+}
+
+void UNanamiDefenseComponent::Guarded(bool bShockwave, int32 Added)
+{
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE guard id=%lld source=%d added=%d crystals=%d"),
+        Combat->GetActiveInstanceId(), bShockwave ? 13082404 : 0, Added, Orbs->GetOrbState().Stars);
+}
+
+void UNanamiDefenseComponent::RestoreWeapons()
+{
+    if (IsValid(Player) && Player->GetMesh())
+        for (const FIntPoint& Slot : HiddenWeapons)
+            Player->GetMesh()->ShowMaterialSection(Slot.X, INDEX_NONE, true, Slot.Y);
+    HiddenWeapons.Reset();
+}
+
+void UNanamiDefenseComponent::PlayReaction(bool bDeath, bool bHeavy, float HitDuration)
+{
+    Combat->StartHitReaction();
+    Player->ConsumeMovementInputVector();
+    Player->GetCharacterMovement()->StopMovementImmediately();
+    ReleasePause();
+    const bool bAxe = Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe;
+    auto* Anim = Player->GetMesh()->GetAnimInstance();
+    UAnimSequence* Sequence = bDeath ? (bAxe ? AxeDeath.Get() : SwordDeath.Get()) :
+        Clips[(bAxe ? 2 : 0) + (bHeavy ? 1 : 0)].Get();
+    // Death has no equipment tracks. Hide only the previously visible weapon
+    // sections, including the separate shield pieces bound to other sockets.
+    if (bDeath)
+    {
+        auto* Mesh = Player->GetMesh();
+        const auto* Asset = Mesh->GetSkeletalMeshAsset();
+        const auto& Materials = Asset->GetMaterials();
+        for (int32 Slot = 0; Slot < Materials.Num(); ++Slot)
+        {
+            const FString Name = GetNameSafe(Materials[Slot].MaterialInterface.Get());
+            if (!Name.Contains(TEXT("E3Aegis")) && !Name.Contains(TEXT("E3Blade"))) continue;
+            for (int32 LOD = 0; LOD < Asset->GetLODNum(); ++LOD)
+            {
+                if (!Mesh->IsMaterialSectionShown(Slot, LOD)) continue;
+                Mesh->ShowMaterialSection(Slot, INDEX_NONE, false, LOD);
+                HiddenWeapons.Emplace(Slot, LOD);
+            }
+        }
+        UE_LOG(LogTemp, Display, TEXT("DEFENSE hidden weapon sections=%d"), HiddenWeapons.Num());
+    }
+    Reaction = Anim && Sequence ? Anim->PlaySlotAnimationAsDynamicMontage(Sequence,
+        TEXT("DefaultSlot"), .055f, bDeath ? .08f : .13f, 1.f, 1) : nullptr;
+    const float Seconds = bDeath && Sequence ? FMath::Clamp(Sequence->GetPlayLength(), 2.4f, 4.f) :
+        HitDuration > 0.f ? HitDuration : (bHeavy ? .46f : .32f);
+    RecoverAt = GetWorld()->GetTimeSeconds() + Seconds;
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE reaction clip=%s valid=%d time=%.2f"), *GetNameSafe(Sequence), !!Reaction, Seconds);
+}
+
+bool UNanamiDefenseComponent::HasReactionClip() const
+{
+    const auto* Anim = Player->GetMesh()->GetAnimInstance();
+    return Anim && Reaction && Anim->Montage_IsPlaying(Reaction);
+}
+
+void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy)
+{
+    const float Shield = Form->GetFormShield();
+    const bool bBreak = PriorShield > 0.f && Shield <= 0.f;
+    bDefeated = Combat->GetCurrentLife() <= 0.f;
+    if (bDefeated) SlowUntil = MatrixUntil = -1.;
+    const auto* Incoming = Enemy ? Enemy->IncomingBlow() : nullptr;
+    if (Incoming) Enemy->ConfirmImpact();
+    const bool bHeavy = bBreak || (Incoming ? Incoming->Type == 5 : Lost >= .25f * Combat->GetMaxLife());
+    // Shield-only hits keep the current action. Full-playback attacks keep their armour.
+    if (bDefeated || (Lost > 0.f && !Combat->IsActionLocked()))
+    {
+        PushSeconds = PushAge = 0.f;
+        if (Incoming && !bDefeated)
+        {
+            PushDirection = (Player->GetActorLocation() - Enemy->GetActorLocation()).GetSafeNormal2D();
+            PushSpeed = Incoming->Speed;
+            PushAccel = Incoming->Accel;
+            PushSeconds = Incoming->MoveSeconds;
+        }
+        PlayReaction(bDefeated, bHeavy, Incoming ? Incoming->Stun : 0.f);
+    }
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE impact lost=%.2f absorbed=%.2f shield=%.2f broken=%d life=%.2f death=%d"),
+        Lost, PriorShield - Shield, Shield, bBreak, Combat->GetCurrentLife(), bDefeated);
+}
+
+void UNanamiDefenseComponent::ResetPlayer()
+{
+    if (!bDefeated) return;
+    if (auto* Anim = Player->GetMesh()->GetAnimInstance(); Anim && Reaction)
+        Anim->Montage_Stop(.1f, Reaction);
+    Reaction = nullptr;
+    RestoreWeapons();
+    bDefeated = false;
+    RecoverAt = SlowUntil = MatrixUntil = -1.;
+    Combat->FinishHitReaction(true);
+    if (const auto* PC = Cast<ATrainingPlayerController>(Player->GetController()))
+        if (auto* Stand = PC->GetTrainingTarget()) Stand->Place(*Player);
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE restored life=%.2f"), Combat->GetCurrentLife());
+}
+
+void UNanamiDefenseComponent::TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn)
+{
+    Super::TickComponent(DeltaTime, Type, Fn);
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now >= SlowUntil || !Combat->IsDodging()) ReleasePause();
+    if (PushAge < PushSeconds)
+    {
+        const auto At = [&](float Time) { return GardenerCombat::Travel(PushSpeed, PushAccel, PushSeconds, Time); };
+        Player->AddActorWorldOffset(PushDirection * (At(PushAge + DeltaTime) - At(PushAge)), true);
+        PushAge += DeltaTime;
+    }
+    if (RecoverAt < 0. || Now < RecoverAt) return;
+    if (bDefeated) ResetPlayer();
+    else
+    {
+        if (auto* Anim = Player->GetMesh()->GetAnimInstance(); Anim && Reaction)
+            Anim->Montage_Stop(.12f, Reaction);
+        Reaction = nullptr;
+        RecoverAt = -1.;
+        Combat->FinishHitReaction(false);
+    }
+}

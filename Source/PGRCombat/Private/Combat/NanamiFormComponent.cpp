@@ -433,7 +433,7 @@ bool UNanamiFormComponent::HandleCombatInput(ECombatCommand Command, ECombatInpu
 // 每次真正的按下只建立一个计时器，收刀期间忽略新的手势。
 void UNanamiFormComponent::PressYellow(bool bFromHud)
 {
-    if (!Combat || Combat->IsActionLocked() || bYellowPressed || HoldInstanceId != 0)
+    if (!Combat || Combat->IsReacting() || Combat->IsActionLocked() || bYellowPressed || HoldInstanceId != 0)
     {
         return;
     }
@@ -587,6 +587,19 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         bExitRequested = true;
         SetWeaponForm(ENanamiWeaponForm::SwordShield);
     }
+}
+
+void UNanamiFormComponent::ResetTrainingForm()
+{
+    GetWorld()->GetTimerManager().ClearTimer(EmblemGrantTimer);
+    GetWorld()->GetTimerManager().ClearTimer(EmblemExpiryTimer);
+    ClearBlazingEmblem();
+    FieldExpiresAt = EmberExpiresAt = 0.;
+    bBurningField = bHeavySettled = bHeavyFullStar = bEnhancedSeparation = false;
+    HeavySpent = HoldUnits = PendingAxeUltimateStacks = CastAxeUltimateStacks = UltimateSkillId = 0;
+    bFirstSwitch = bFirstUltimate = bFirstEnhancedFourth = bSeparationRewardReady = true;
+    SetWeaponForm(ENanamiWeaponForm::SwordShield);
+    SetResources(bUseTrainingPreset ? InitialStarlight : 0.f, 0, false);
 }
 
 void UNanamiFormComponent::CommitFirstSwitch()

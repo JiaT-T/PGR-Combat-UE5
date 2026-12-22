@@ -2,6 +2,7 @@
 #include "Combat/NanamiFormComponent.h"
 
 #include "Combat/CombatComponent.h"
+#include "Training/NanamiDefenseComponent.h"
 #include "Engine/World.h"
 #include "Motion/CombatMotionComponent.h"
 #include "TimerManager.h"
@@ -36,6 +37,14 @@ void UNanamiOrbComponent::BeginPlay()
 {
     Super::BeginPlay();
     Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
+    ResetTrainingStock();
+}
+
+void UNanamiOrbComponent::ResetTrainingStock()
+{
+    GetWorld()->GetTimerManager().ClearAllTimersForObject(this);
+    LastHitAt = MatrixReadyAt = GuardReadyAt = CrystalProtectionEnd = 0.;
+    LastGuardInstance = LastPings = 0;
     OrbState = FNanamiOrbState();
     LastAppliedInstanceId = 0;
     int32 Seed = FMath::Rand();
@@ -106,14 +115,22 @@ void UNanamiOrbComponent::CheckHitWindow()
     OnOrbStateChanged.Broadcast(OrbState);
 }
 
-void UNanamiOrbComponent::TryGrantMatrixPing()
+float UNanamiOrbComponent::GetMatrixCooldown() const
+{
+    return float(FMath::Max(0., MatrixReadyAt - GetWorld()->GetTimeSeconds()));
+}
+
+bool UNanamiOrbComponent::TryGrantMatrixPing()
 {
     const double Now = GetWorld()->GetTimeSeconds();
-    if (Now < MatrixReadyAt) return;
+    if (Now < MatrixReadyAt) return false;
     MatrixReadyAt = Now + 12.0;
     OrbState.bRedTriplePing = OrbState.bBlueTriplePing = true;
     RefreshMatrixPing();
     OnOrbStateChanged.Broadcast(OrbState);
+    if (auto* Defense = GetOwner()->FindComponentByClass<UNanamiDefenseComponent>())
+        Defense->EnterMatrix();
+    return true;
 }
 
 void UNanamiOrbComponent::RefreshMatrixPing()
@@ -150,7 +167,10 @@ bool UNanamiOrbComponent::TryGuardContact(const AActor* Source, int32 MissileId)
     if (!HasGuardOpportunity(Color)) return false;
     LastGuardInstance = Combat->GetActiveInstanceId();
     GuardReadyAt = GetWorld()->GetTimeSeconds() + .5;
+    const int32 Previous = OrbState.Stars;
     OrbState.Stars = FMath::Min(2, OrbState.Stars + (bMarkShockwave ? 2 : 1));
+    if (auto* Defense = GetOwner()->FindComponentByClass<UNanamiDefenseComponent>())
+        Defense->Guarded(bMarkShockwave, OrbState.Stars - Previous);
     OnOrbStateChanged.Broadcast(OrbState);
     return true;
 }
@@ -187,6 +207,7 @@ void UNanamiOrbComponent::ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color
         SpentStars != FMath::Min(1, OrbState.Stars)) return;
 
     LastAppliedInstanceId = InstanceId;
+    LastPings = EffectivePings;
     if (bOpening)
     {
         SetFollowUp(Color, true);

@@ -1,6 +1,8 @@
 #include "Character/PGRCombatCharacter.h"
 
 #include "Camera/CameraComponent.h"
+#include "Camera/TrainingPlayerController.h"
+#include "Training/NanamiTrainingTarget.h"
 #include "Combat/CombatComponent.h"
 #include "Combat/CombatInputHandler.h"
 #include "Components/CapsuleComponent.h"
@@ -173,7 +175,7 @@ void APGRCombatCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 void APGRCombatCharacter::OnMove(const FInputActionValue& Value)
 {
     const FVector2D Axis = Value.Get<FVector2D>().GetClampedToMaxSize(1.0);
-    if (Axis.IsNearlyZero() || Super::IsMoveInputIgnored()
+    if (Axis.IsNearlyZero() || Combat->IsReacting() || Super::IsMoveInputIgnored()
         || (Combat->GetActiveInstanceId() != 0 && !Combat->TryCancelForMovement()))
     {
         return;
@@ -205,6 +207,12 @@ FTransform APGRCombatCharacter::OrientDodgeRootMotion(const FTransform& WorldMot
     const FVector& Direction = Combat->GetActiveDodgeDirection();
     if (Direction.IsNearlyZero())
     {
+        if (Combat->GetActiveInstanceId() && !Combat->IsDodging())
+        {
+            if (const auto* PC = Cast<ATrainingPlayerController>(GetController()))
+                if (const auto* Target = PC->GetTrainingTarget())
+                    return Target->LimitAttackTravel(WorldMotion);
+        }
         return WorldMotion;
     }
 

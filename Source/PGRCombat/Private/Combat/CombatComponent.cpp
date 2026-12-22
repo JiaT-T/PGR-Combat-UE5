@@ -1,5 +1,7 @@
 #include "Combat/CombatComponent.h"
 #include "NanamiActionAudio.h"
+#include "Training/NanamiDefenseComponent.h"
+#include "Training/GardenerOpponent.h"
 #include "Combat/NanamiFormComponent.h"
 #include "Combat/NanamiOrbComponent.h"
 
@@ -98,7 +100,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     {
         OnDodgeInputPressed.Broadcast();
     }
-    if (bEndingPlay || !ScriptHost || !Motion)
+    if (bEndingPlay || bInHitReaction || !ScriptHost || !Motion)
     {
         return ECombatInputResult::Rejected;
     }
@@ -327,7 +329,7 @@ ECombatInputResult UCombatComponent::TryInterruptBasicAttack(ECombatCommand Comm
 // 必杀播放期间锁定自身，普通动作直接让出，有专用窗口时读取实际游标。
 ECombatChainWindow UCombatComponent::GetUltimateInputWindow() const
 {
-    if (bEndingPlay || !Motion || !HasUltimateSP() || (ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::Ultimate))
+    if (bEndingPlay || bInHitReaction || !Motion || !HasUltimateSP() || (ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::Ultimate))
     {
         return ECombatChainWindow::Closed;
     }
@@ -407,17 +409,44 @@ bool UCombatComponent::TryTrainingAction(FName Action, FString& Message)
 }
 #endif
 
+void UCombatComponent::StartHitReaction()
+{
+    bInHitReaction = true;
+    CancelPlayerInput();
+    if (ActiveInstanceId) StopActiveAction(0.f);
+    if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>()) Form->CancelYellow();
+}
+
+void UCombatComponent::FinishHitReaction(bool bRespawn)
+{
+    if (bRespawn)
+    {
+        if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>()) Form->ResetTrainingForm();
+        if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>()) Orbs->ResetTrainingStock();
+        DodgeDisplayAfterSpend = 1.f;
+        LastDodgeDisplaySpend = 0.;
+        SetUltimateSP(0);
+        SetLife(GetMaxLife());
+    }
+    bInHitReaction = false;
+}
+
 void UCombatComponent::OnOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType*, AController*, AActor* DamageCauser)
 {
-    if (DamagedActor != GetOwner() || !FMath::IsFinite(Damage) || Damage <= 0.f) return;
+    if (DamagedActor != GetOwner() || !FMath::IsFinite(Damage) || Damage <= 0.f || CurrentLife <= 0.f) return;
+    auto* Defense = GetOwner()->FindComponentByClass<UNanamiDefenseComponent>();
+    if (Defense && Defense->AvoidContact(DamageCauser)) return;
     if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>())
     {
         if (Orbs->TryGuardContact(DamageCauser)) return;
         if (Orbs->HasCrystalProtection()) Damage *= .5f;
     }
-    if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>())
-        Damage = Form->AbsorbFormDamage(Damage);
+    auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+    const float Shield = Form ? Form->GetFormShield() : 0.f;
+    const float Before = CurrentLife;
+    if (Form) Damage = Form->AbsorbFormDamage(Damage);
     SetLife(CurrentLife - Damage);
+    if (Defense) Defense->ReceiveImpact(Before - CurrentLife, Shield, Cast<AGardenerOpponent>(DamageCauser));
 }
 
 void UCombatComponent::OnOwnerControllerChanged(APawn* Pawn, AController*, AController* NewController)
@@ -556,7 +585,7 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
     const FVector& Direction)
 {
     // 缓存兑现也要复核，不能先打断当前动作再拒绝。
-    if (Command == ECombatCommand::Dodge && !HasDodgeResource())
+    if (bInHitReaction || (Command == ECombatCommand::Dodge && !HasDodgeResource()))
     {
         NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
         return ECombatInputResult::Rejected;

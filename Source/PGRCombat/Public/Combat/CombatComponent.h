@@ -70,6 +70,9 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Combat|Life")
     float GetCurrentLife() const { return CurrentLife; }
+    bool IsReacting() const { return bInHitReaction; }
+    void StartHitReaction();
+    void FinishHitReaction(bool bRespawn);
     UFUNCTION(BlueprintPure, Category = "Combat|Life")
     float GetMaxLife() const { return FMath::Max(1.f, TrainingMaxLife); }
     UFUNCTION(BlueprintCallable, Category = "Combat|Life")
@@ -121,6 +124,7 @@ protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
 private:
+    bool bInHitReaction = false;
     UFUNCTION()
     void OnOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType* DamageType, AController* Instigator, AActor* DamageCauser);
     UFUNCTION()

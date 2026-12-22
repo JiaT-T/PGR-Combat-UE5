@@ -1,0 +1,64 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "NanamiDefenseComponent.generated.h"
+
+class ACharacter;
+class AGardenerOpponent;
+class UAnimMontage;
+class UAnimSequence;
+class UCombatComponent;
+class UCombatMotionComponent;
+class UNanamiFormComponent;
+class UNanamiOrbComponent;
+
+// Owned by the player, so removing the stand cannot strand a stunned or defeated pawn.
+UCLASS(Transient)
+class UNanamiDefenseComponent final : public UActorComponent
+{
+    GENERATED_BODY()
+
+public:
+    UNanamiDefenseComponent();
+    static UNanamiDefenseComponent* Attach(ACharacter& Pawn);
+    bool AvoidContact(const AActor* Source);
+    void Guarded(bool bShockwave, int32 Added);
+    void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy);
+    void EnterMatrix();
+    float GetThreatRate() const;
+    float MatrixRemaining() const;
+    bool IsDefeated() const { return bDefeated; }
+    bool HasReactionClip() const;
+    void ResetPlayer();
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual void TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn) override;
+
+private:
+    void PlayReaction(bool bDeath, bool bHeavy, float HitDuration);
+    void ReleasePause();
+    void RestoreWeapons();
+    TArray<FIntPoint> HiddenWeapons;
+    void ImpactPause();
+
+    UPROPERTY() TObjectPtr<ACharacter> Player;
+    UPROPERTY() TObjectPtr<UCombatComponent> Combat;
+    UPROPERTY() TObjectPtr<UCombatMotionComponent> Motion;
+    UPROPERTY() TObjectPtr<UNanamiOrbComponent> Orbs;
+    UPROPERTY() TObjectPtr<UNanamiFormComponent> Form;
+    UPROPERTY() TObjectPtr<UAnimSequence> SwordDeath;
+    UPROPERTY() TObjectPtr<UAnimSequence> AxeDeath;
+    UPROPERTY() TObjectPtr<UAnimMontage> Reaction;
+    UPROPERTY() TArray<TObjectPtr<UAnimSequence>> Clips;
+
+    int64 DodgedInstance = 0;
+    double SlowUntil = -1.;
+    double MatrixUntil = -1.;
+    double RecoverAt = -1.;
+    int32 PausedInstance = INDEX_NONE;
+    float RateBeforePause = 1.f;
+    bool bDefeated = false;
+    FVector PushDirection = FVector::ZeroVector;
+    float PushAge = 0.f, PushSeconds = 0.f, PushSpeed = 0.f, PushAccel = 0.f;
+};

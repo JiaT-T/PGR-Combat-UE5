@@ -60,8 +60,12 @@ public:
     // 按当前颜色的实际库存查询可用消球组。超算的实际支出和有效档位单独结算。
     UFUNCTION(BlueprintPure, Category = "Orbs")
     int32 GetPingGroupSize(ENanamiOrbColor Color) const;
+    // 只读本次已提交的有效档位，超算消一算三，不能由扣球后的库存反推。
+    int32 GetCommittedPings(int64 InstanceId) const { return InstanceId == LastAppliedInstanceId ? LastPings : 0; }
     void RegisterBasicHit();
-    void TryGrantMatrixPing();
+    bool TryGrantMatrixPing();
+    void ResetTrainingStock();
+    float GetMatrixCooldown() const;
     void RefreshMatrixPing();
 
     // 130810 的格挡窗口只存在于当前一段起手；调用者需提供真实接触来源。
@@ -133,4 +137,5 @@ private:
     FTimerHandle BlueFollowUpTimer;
     FNanamiOrbState OrbState;
     int64 LastAppliedInstanceId = 0;
+    int32 LastPings = 0;
 };

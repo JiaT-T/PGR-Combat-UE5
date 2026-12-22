@@ -8,7 +8,6 @@
 class UImage;
 class UTexture2D;
 class UBorder;
-class UWidgetAnimation;
 class UCombatComponent;
 class UNanamiHudPreview;
 class UNanamiFormComponent;
@@ -95,33 +94,17 @@ private:
     void RefreshResources();
     void RefreshVitals();
     void ConfigureVitals();
-    // 仅缓存上次结算用于动效，不参与伤害、吸收或必杀资格判断。
-    struct FVitalsFeedback
+    // 上次同步的战斗快照，仅用于判断是否需要更新原有贴图。
+    struct FVitalsSnapshot
     {
         float Life = 0.f;
         float MaxLife = 0.f;
         float Shield = 0.f;
         float Energy = 0.f;
-        float TrailFrom = 0.f;
-        float ChargeFrom = 0.f;
-        double LifeTime = -1.;
-        double ShieldTime = -1.;
-        double ChargeTime = -1.;
-        bool bReady = false;
-        bool IsLow() const { return MaxLife > 0.f && Life <= MaxLife * .25f; }
-        float TrailAt(double Now) const;
-        float ChargeAt(double Now) const;
     } Vitals;
-    void AnimateVitals(double Now);
     void PaintVitalBars(FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style) const;
-    void PaintEnergy(FSlateWindowElementList& Draw, int32 Layer) const;
-    UPROPERTY(Transient)
-    TObjectPtr<UImage> HealthDelta;
     UPROPERTY(Transient)
     TObjectPtr<UImage> ShieldAmount;
-    UPROPERTY(Transient)
-    TObjectPtr<UWidget> DodgePanel;
-    bool bUseDodgeArcs = false;
     void RefreshNativeHudEffects(double Now);
     void RefreshOverloadCountdown(double Now);
     int32 LastOverloadValue = 0;
@@ -152,29 +135,8 @@ private:
     TObjectPtr<UImage> EnergyAmount;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> EnergyBackground;
-    void RefreshDodgePresentation(double Now, bool bReset);
-    void PlayDodgePressCue();
-    void RefreshDodgePressCue(double Now, bool bReset);
-    double DodgePressCueStart = -1.0;
-    int32 DodgePressCueFrame = INDEX_NONE;
-
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> DodgeCharge;
-    double DodgeViewStartSeconds = 0.0;
-    bool bDodgeRedVisible = false;
-    float DodgeRadialFill = -1.f;
-
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> DodgeDial;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> DodgeRadialAtlas;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> DodgePaleRing;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> DodgeRedRing;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> DodgeRedSweep;
-
     TWeakObjectPtr<APlayerController> ControllerSource;
     TWeakObjectPtr<UNanamiOrbComponent> OrbSource;
     TWeakObjectPtr<UNanamiFormComponent> FormSource;
@@ -193,13 +155,7 @@ private:
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> UltimateBack;
     UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> UltimateOuterRim;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> UltimateInnerRim;
-    UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> UltimateCharge;
-    UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
-    TObjectPtr<UWidgetAnimation> UltimateReadyPulse;
 
     UPROPERTY(EditDefaultsOnly, Category = "Classic HUD|Preview")
     TObjectPtr<UNanamiHudPreview> SwordPreview;
@@ -220,10 +176,6 @@ private:
     TObjectPtr<UImage> BasicAttackIcon;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> BasicAttackAlternate;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> RedStockArc;
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UImage> BlueStockArc;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> HealthValue;
     UPROPERTY(meta = (BindWidgetOptional))

@@ -9,6 +9,7 @@ class PGRCOMBAT_API ATrainingPlayerController : public APlayerController
     GENERATED_BODY()
 
 public:
+    class ANanamiTrainingTarget* GetTrainingTarget() const;
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 #endif
@@ -29,6 +30,11 @@ protected:
     virtual void UpdateRotation(float DeltaTime) override;
 
 private:
+    TWeakObjectPtr<ANanamiTrainingTarget> Target;
+    void ToggleTarget();
+    void PlaceTarget();
+    void ToggleSparring();
+    void PulseTarget();
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     void OpenGMPanel();
     void CloseGMPanel();

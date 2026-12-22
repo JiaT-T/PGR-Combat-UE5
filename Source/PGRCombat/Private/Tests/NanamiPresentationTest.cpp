@@ -13,6 +13,7 @@
 #include "Combat/NanamiOrbComponent.h"
 #include "Components/AudioComponent.h"
 #include "Components/Button.h"
+#include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -20,9 +21,14 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "Camera/TrainingPlayerController.h"
+#include "Training/NanamiTrainingTarget.h"
 #include "InputCoreTypes.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
+#include "GameFramework/DamageType.h"
+#include "Training/NanamiDefenseComponent.h"
+#include "Training/GardenerOpponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
@@ -360,7 +366,7 @@ namespace NanamiPresentation
         }
 
         // Read the live widget tree after the combat delegates have fired.
-        void CheckBars(int32 SP, float Life, float Shield, bool bDelta)
+        void CheckBars(int32 SP, float Life, float Shield)
         {
             const auto* Panel = Hud->GetWidgetFromName(TEXT("PlayerVitals"));
             Check(Panel && Panel->GetVisibility() == ESlateVisibility::HitTestInvisible, TEXT("Vitals pass pointer through"));
@@ -378,10 +384,24 @@ namespace NanamiPresentation
             Fill(TEXT("HealthAmount"), Life / Capacity);
             Fill(TEXT("FormShieldAmount"), Shield / Capacity);
             Fill(TEXT("EnergyAmount"), float(SP) / Cost);
-            const auto* Delta = Hud->GetWidgetFromName(TEXT("HealthDelta"));
             const auto* Button = Hud->GetWidgetFromName(TEXT("UltimateButton"));
             const auto* Label = Cast<UTextBlock>(Hud->GetWidgetFromName(TEXT("HealthValue")));
-            Check(Delta && Delta->IsVisible() == bDelta, TEXT("Health feedback"));
+            Check(!Hud->GetWidgetFromName(TEXT("HealthDelta")), TEXT("No extra health overlay"));
+            const auto CheckTexture = [this](const TCHAR* Name, FName Texture)
+            {
+                const auto* Image = Cast<UImage>(Hud->GetWidgetFromName(Name));
+                const UObject* Asset = Image ? Image->GetBrush().GetResourceObject() : nullptr;
+                Check(Asset && Asset->GetFName() == Texture, TEXT("Expected HUD texture bound"));
+            };
+            CheckTexture(TEXT("HealthAmount"), TEXT("T_HealthFill"));
+            CheckTexture(TEXT("FormShieldAmount"), TEXT("T_HealthFill"));
+            CheckTexture(TEXT("EnergyAmount"), TEXT("T_EnergyFill"));
+            CheckTexture(TEXT("DodgeIcon"), TEXT("T_Dodge"));
+            CheckTexture(TEXT("VitalsLead"), TEXT("T_VitalsMarker"));
+            CheckTexture(TEXT("TotalStockBrackets"), TEXT("T_StockCorners"));
+            CheckTexture(TEXT("RedOrbTriplePing"), TEXT("T_TriplePingArc"));
+            CheckTexture(TEXT("BlueOrbTriplePing"), TEXT("T_TriplePingArc"));
+            CheckTexture(TEXT("DodgeCharge"), TEXT("T_DodgeChargeArc"));
             Check(Button && Button->IsVisible() == (SP >= Cost) && Button->GetIsEnabled() == (SP >= Cost), TEXT("SP and button agree"));
             Check(Label && Label->GetText().ToString() == FString::Printf(TEXT("%d/%d"),
                 FMath::CeilToInt(Combat->GetCurrentLife()), FMath::CeilToInt(Combat->GetMaxLife())), TEXT("Live HP digits"));
@@ -389,18 +409,18 @@ namespace NanamiPresentation
         void Vitals()
         {
             Do([this]() { FindHud(); });
-            Do([this]() { CheckBars(0, 1, 0, false); });
+            Do([this]() { CheckBars(0, 1, 0); });
             Shot(TEXT("spawn"));
             Tap(EKeys::One, TEXT("Attack11"));
             Tap(EKeys::One, TEXT("Attack12"));
-            Do([this]() { CheckBars(12, 1, 0, false); });
+            Do([this]() { CheckBars(12, 1, 0); });
             Tap(EKeys::Two, TEXT("Attack22"));
-            Do([this]() { CheckBars(24, 1, 0, false); });
+            Do([this]() { CheckBars(24, 1, 0); });
             Idle();
             Shot(TEXT("orbs"));
             Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
             Idle();
-            Do([this]() { CheckBars(39, 1, .30f, false); });
+            Do([this]() { CheckBars(39, 1, .30f); });
             Shot(TEXT("guard"));
             if (!bCaptureFrames && !Proof.IsEmpty())
             {
@@ -412,43 +432,42 @@ namespace NanamiPresentation
             Wait(.45);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .16f, nullptr, nullptr, nullptr);
-                CheckBars(39, 1, .14f, false);
+                CheckBars(39, 1, .14f);
             });
             Shot(TEXT("absorbed"));
             Wait(.53);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .46f, nullptr, nullptr, nullptr);
-                CheckBars(39, .68f, 0, true);
+                CheckBars(39, .68f, 0);
             });
             Shot(TEXT("broken"));
             Wait(.19);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .48f, nullptr, nullptr, nullptr);
-                CheckBars(39, .20f, 0, true);
-                Check(Hud->GetWidgetFromName(TEXT("HealthDelta"))->GetRenderTransform().Scale.X > .48f, TEXT("Consecutive damage keeps tail"));
+                CheckBars(39, .20f, 0);
             });
             Shot(TEXT("damage"));
             Wait(.32);
             Shot(TEXT("trail"));
             Wait(.43);
-            Do([this]() { CheckBars(39, .20f, 0, false); });
+            Do([this]() { CheckBars(39, .20f, 0); });
             Shot(TEXT("low"));
             Wait(.65);
             Do([this]() {
                 Combat->RestoreLife(Combat->GetMaxLife() * .54f);
-                CheckBars(39, .74f, 0, true);
+                CheckBars(39, .74f, 0);
             });
             Shot(TEXT("heal"));
             Wait(.65);
             Do([this]() {
                 Combat->SetUltimateSP(Combat->GetUltimateSPCost() - 1);
-                CheckBars(79, .74f, 0, false);
+                CheckBars(79, .74f, 0);
             });
             Wait(.45);
             Shot(TEXT("threshold"));
             Do([this]() {
                 Combat->AddUltimateSP(1);
-                CheckBars(80, .74f, 0, false);
+                CheckBars(80, .74f, 0);
             });
             Wait(.84);
             Shot(TEXT("ready"));
@@ -462,17 +481,17 @@ namespace NanamiPresentation
             Do([this]() { Motion->StopAction(); });
             Idle();
             Wait(.2);
-            Do([this]() { Check(Hud->IsVisible(), TEXT("HUD restored")); CheckBars(0, 1, 0, false); });
+            Do([this]() { Check(Hud->IsVisible(), TEXT("HUD restored")); CheckBars(0, 1, 0); });
             Shot(TEXT("restored"));
             Wait(.64);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife(), nullptr, nullptr, nullptr);
-                CheckBars(0, 0, 0, true);
+                CheckBars(0, 0, 0);
                 Combat->RestoreLife(Combat->GetMaxLife() * 2.f);
-                CheckBars(0, 1, 0, true);
+                CheckBars(0, 1, 0);
             });
             Wait(.65);
-            Do([this]() { CheckBars(0, 1, 0, false); });
+            Do([this]() { CheckBars(0, 1, 0); });
         }
         void HudInput()
         {
@@ -653,6 +672,651 @@ namespace NanamiPresentation
         void AxeImpact() { PlayAxeImpact(false); }
         void AxeImpactCancel() { PlayAxeImpact(true); }
 
+        ANanamiTrainingTarget* Target() const
+        {
+            return CastChecked<ATrainingPlayerController>(PC)->GetTrainingTarget();
+        }
+
+        UNanamiDefenseComponent* Defense() const { return Pawn->FindComponentByClass<UNanamiDefenseComponent>(); }
+        UNanamiOrbComponent* Stock() const { return Pawn->FindComponentByClass<UNanamiOrbComponent>(); }
+        void Pulse()
+        {
+            Do([this]() { Check(Target() && Defense() && !Target()->IsSparring(), TEXT("Manual stand")); });
+            Do([this]() { Key(EKeys::I,true); Key(EKeys::I,false); });
+            Steps.Add([this]() { return Target()->GetWarningLeft() > 0.f; });
+        }
+        void ResolvePulse()
+        {
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= 0.f; });
+        }
+        void Counter(FKey K, FName Expected)
+        {
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= .26f; });
+            Tap(K,Expected);
+            ResolvePulse();
+        }
+
+        AGardenerOpponent* Garden() const { return Target() ? Target()->GetGardener() : nullptr; }
+
+        void GardenReady()
+        {
+            Steps.Add([this]() { return Garden() && Garden()->IsReady() && !Combat->IsReacting(); });
+        }
+
+        void GardenReceive()
+        {
+            GardenReady();
+            Shot(TEXT("entry"));
+            for (int32 I = 0; I < 3; ++I)
+            {
+                // Put the opponent back in range between examples. Never rotate
+                // the player, or use the pulse damage path to simulate a hit.
+                Do([this, I]() {
+                    const FVector At = Pawn->GetActorLocation() + Pawn->GetActorForwardVector()*185.;
+                    Garden()->SetActorLocation(FVector(At.X, At.Y, Garden()->GetActorLocation().Z));
+                    Garden()->SetActorRotation((-Pawn->GetActorForwardVector()).Rotation());
+                    Check(Garden()->RequestAttack(I+1), TEXT("Start authored Gardener move"));
+                });
+                Steps.Add([this]() { return Target()->GetWarningLeft() > 0.f && Target()->GetWarningLeft() < .4f; });
+                Shot(I==0 ? TEXT("warn") : I==1 ? TEXT("stab") : TEXT("spin"));
+                Steps.Add([this, I]() {
+                    if (Garden()->GetContactCount() <= I) return false;
+                    // At 30 fps a screenshot and a delayed assertion would outlast a 150 ms hit.
+                    Check(Defense()->HasReactionClip() && Combat->IsReacting(), TEXT("Attack plays a player reaction"));
+                    return true;
+                });
+                Wait(.08);
+                Shot(I==0 ? TEXT("smash") : I==1 ? TEXT("thrust") : TEXT("spin-impact"));
+                GardenReady();
+                Do([this, I]() {
+                    const float Loss = I==0 ? 1500.f : I==1 ? 3000.f : 5125.f;
+                    Check(Garden()->GetContactCount() == (I==2 ? 5 : I+1) &&
+                        FMath::IsNearlyEqual(Combat->GetCurrentLife(), Combat->GetMaxLife()-Loss,.01f),
+                        TEXT("Single or three-contact damage, no duplicates"));
+                    if (I < 2)
+                        Check(FMath::IsNearlyEqual(FVector::Dist2D(Pawn->GetActorLocation(), Garden()->GetActorLocation()),285.,3.),
+                            TEXT("20 m/s braking at 200 m/s2 pushes one metre"));
+                });
+            }
+        }
+
+        void GardenInterrupt()
+        {
+            GardenReady();
+            Pulse();
+            Wait(.45);
+            Tap(EKeys::J,TEXT("Attack01"));
+            Wait(.28);
+            Do([this]() {
+                Check(!Garden()->ActiveOriginalSkill && Garden()->GetPhaseName()==TEXT("Hit2") &&
+                    Target()->GetLostHealth()==600 && Combat->GetUltimateSP()==1, TEXT("Light opener interrupts a windup"));
+                Check(!Garden()->RequestAttack(2), TEXT("Cannot begin an attack during stun"));
+            });
+            Shot(TEXT("interrupt"));
+            Wait(1.1);
+            Do([this]() { Check(Garden()->IsReady() && Garden()->GetContactCount()==0 &&
+                Combat->GetCurrentLife()==Combat->GetMaxLife(), TEXT("No stale contact after interruption")); });
+            Idle();
+            Do([this]() { Garden()->AddActorWorldOffset(Pawn->GetActorForwardVector()*1300.); });
+            Wait(.12);
+            Tap(EKeys::J,TEXT("Attack01"));
+            Idle();
+            Pulse();
+            GardenReady();
+            Do([this]() { Check(Target()->GetLostHealth()==600 && Combat->GetUltimateSP()==1 &&
+                Garden()->GetContactCount()==0, TEXT("Both sides miss out of range")); });
+        }
+
+        void GardenGuard()
+        {
+            GardenReady();
+            Pulse();
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= .105f; });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Steps.Add([this]() { return Garden()->GetContactCount()==1; });
+            Do([this]() { Check(Stock()->GetOrbState().Stars==1 && Combat->GetCurrentLife()==Combat->GetMaxLife() &&
+                !Combat->IsReacting(), TEXT("Incoming contact guarded before outgoing hit")); });
+            Shot(TEXT("block"));
+            Wait(.38);
+            Do([this]() { Check(Target()->GetLostHealth()>0 && Stock()->GetOrbState().Stars==1,
+                TEXT("Player counter retained and only one crystal")); });
+        }
+
+        void GardenDodge()
+        {
+            GardenReady();
+            Pulse();
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= .11f; });
+            Tap(EKeys::LeftShift,TEXT("DodgeBack"));
+            Steps.Add([this]() { return Garden()->GetContactCount()==1; });
+            Wait(.33);
+            Shot(TEXT("matrix"));
+            Do([this]() { Check(Defense()->MatrixRemaining()>2.f && Defense()->GetThreatRate()==.05f &&
+                Stock()->GetOrbState().bRedTriplePing && Combat->GetCurrentLife()==Combat->GetMaxLife(),
+                TEXT("Real contact triggered matrix")); });
+            Steps.Add([this, Start=-1]() mutable {
+                if (Start<0) Start=Garden()->GetLastSourceFrame();
+                if (Age()<1.) return false;
+                const int32 Frames = Garden()->GetLastSourceFrame()-Start;
+                Check(Frames>=0 && Frames<=2 && Garden()->ActiveOriginalSkill==902101,
+                    TEXT("Enemy advances at five percent"));
+                return true;
+            });
+            GardenReady();
+            Do([this]() { Check(Defense()->GetThreatRate()==1.f && Garden()->GetContactCount()==1,
+                TEXT("No retrigger across slow and resume")); });
+        }
+
+        void GardenAir()
+        {
+            GardenReady();
+            Tap(EKeys::Two,TEXT("Attack21"));
+            Steps.Add([this]() { return Garden()->GetHeight()>35.f; });
+            Shot(TEXT("air"));
+            Do([this]() { Check(Garden()->GetPhaseName()==TEXT("Behitfly") && !Garden()->RequestAttack(1),
+                TEXT("Blue opener launches opponent and prevents attacks")); });
+            Steps.Add([this]() { return Garden()->GetPhaseName()==TEXT("Falldown"); });
+            Shot(TEXT("fall"));
+            Do([this]() { Check(Garden()->GetHeight()==0.f, TEXT("Landed at floor")); });
+            GardenReady();
+            Do([this]() { Check(Target()->GetHitCount()==2 && Target()->GetLostHealth()==2000,
+                TEXT("Blue mark resolves on the same pawn")); });
+        }
+
+        void GardenSmash()
+        {
+            GardenReady();
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { Key(EKeys::J, true); });
+            Steps.Add([this]() { return Action()==TEXT("Attack42"); });
+            Do([this]() { Key(EKeys::J, false); });
+            Steps.Add([this]() { return Garden()->GetPhaseName()==TEXT("Hitdown"); });
+            Wait(.25);
+            Shot(TEXT("knockdown"));
+            Wait(.3);
+            Do([this]() { Check(Garden()->GetPhaseName()==TEXT("Hitdown") && !Garden()->bDead,
+                TEXT("Final slam damages without restarting protected knockdown")); });
+            Steps.Add([this]() { return Garden()->GetPhaseName()==TEXT("Standup"); });
+            Shot(TEXT("stand"));
+            GardenReady();
+        }
+
+        void GardenDeath()
+        {
+            GardenReady();
+            Pulse();
+            Tap(EKeys::J,TEXT("Attack01"));
+            Wait(.3);
+            Do([this]() {
+                Check(Garden()->bDead && Garden()->bDeathEffectRequested && Garden()->IsHidden() &&
+                    Target()->GetHitCount()==1 && Target()->GetLostHealth()==500 && !Garden()->RequestAttack(1),
+                    TEXT("Overkill clamped, actor hidden and casts closed"));
+            });
+            Shot(TEXT("dead"));
+            Wait(1.15);
+            Do([this]() { Check(Garden()->GetContactCount()==0 && Combat->GetCurrentLife()==Combat->GetMaxLife(),
+                TEXT("Dead attack cannot deliver damage")); });
+            GardenReady();
+            Do([this]() { Check(Target()->GetLostHealth()==0 && !Garden()->IsHidden() && Combat->GetUltimateSP()==1,
+                TEXT("Fresh body, player resources retained")); });
+            Shot(TEXT("reborn"));
+            Do([this]() { Key(EKeys::T,true); Key(EKeys::T,false); });
+            Wait(.18);
+            Do([this]() { Check(!Target(),TEXT("Removed both encounter and body")); Key(EKeys::T,true); Key(EKeys::T,false); });
+            GardenReady();
+        }
+
+        void GardenRecoil()
+        {
+            GardenReady();
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Tap(EKeys::J,TEXT("Attack61"));
+            Tap(EKeys::J,TEXT("Attack62"));
+            Tap(EKeys::J,TEXT("Attack63"));
+            Steps.Add([this, Origin=FVector::ZeroVector, Started=false]() mutable {
+                if (!Started) { Origin=Garden()->Feet(); Started=true; }
+                if (Age()<1.15) return false;
+                const float Moved = FVector::Dist2D(Origin,Garden()->Feet());
+                const float Lateral = FVector::DotProduct(Garden()->Feet() - Origin, Pawn->GetActorRightVector());
+                Check(FMath::Abs(Lateral) < 1.f, TEXT("Centre 3 pushes along strike, no lateral drift"));
+                Check(Moved > 55.f && Moved < 210.f,
+                    *FString::Printf(TEXT("Axe 3 drives the pawn back through its actual body, cm=%.2f"),Moved));
+                return true;
+            });
+            Shot(TEXT("push"));
+            Idle();
+        }
+
+        void GardenShield()
+        {
+            GardenReady();
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            GardenReady();
+            for (int32 I=0; I<3; ++I)
+            {
+                Pulse();
+                GardenReady();
+                Do([this,I]() {
+                    const float Total = I==0 ? 1500.f : I==1 ? 3000.f : 5125.f;
+                    const float Delta = .3f * Combat->GetMaxLife() - Total;
+                    Check(FMath::Abs(Form->GetFormShield()-FMath::Max(0.f, Delta))<.15f &&
+                        FMath::Abs(Combat->GetCurrentLife()-Combat->GetMaxLife()-FMath::Min(0.f, Delta))<.15f,
+                        TEXT("Shield absorbs actual attack, only overflow reaches HP"));
+                });
+            }
+        }
+
+        void GardenAuto()
+        {
+            Do([this]() {
+                Check(Garden() && Target()->IsSparring(),TEXT("Launch with automatic practice enabled"));
+                if (Failed) return;
+                Defense()->ResetPlayer();
+                Combat->RestoreLife(Combat->GetMaxLife());
+                Key(EKeys::Y,true); Key(EKeys::Y,false);
+            });
+            GardenReady();
+            Steps.Add([this]() { return Garden()->GetContactCount()==1; });
+            Do([this]() { Key(EKeys::U,true); Key(EKeys::U,false); });
+            Wait(.08);
+            Do([this]() {
+                Check(!Target()->IsSparring() && Garden()->IsReady(),TEXT("Automatic attacks paused"));
+            });
+            Wait(3.);
+            Do([this]() {
+                Check(Garden()->GetContactCount()==1,TEXT("No contact when paused"));
+                Key(EKeys::Y,true); Key(EKeys::Y,false);
+            });
+            GardenReady();
+            Do([this]() { Check(!Garden()->GetContactCount() && !Target()->IsSparring(),TEXT("Manual reset also clears enemy clock")); });
+            Pulse();
+            ResolvePulse();
+            Do([this]() { Check(Garden()->GetContactCount()==1,TEXT("Manual move after reset")); });
+        }
+
+        // Identical controller inputs for the frame capture and the live audio pass.
+        void GardenShow()
+        {
+            const bool bAudio = FParse::Param(FCommandLine::Get(), TEXT("StrikeMix"));
+            if (bAudio) StartMix();
+            else { Wait(0.); Wait(.35); }
+            GardenReady();
+            Pulse();
+            GardenReady();
+            Do([this]() { Check(Combat->GetCurrentLife()==Combat->GetMaxLife()-1500.f, TEXT("Took first hit")); });
+            Pulse();
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= .105f; });
+            Tap(EKeys::Two,TEXT("Attack21"));
+            Steps.Add([this]() { return Garden()->GetHeight()>25.f; });
+            Do([this]() { Check(Stock()->GetOrbState().Stars==1, TEXT("Guarded thrust then launched with blue")); });
+            Idle();
+            GardenReady();
+            Do([this]() { Check(Target()->GetHitCount()==2, TEXT("Blue hit and mark resolved")); });
+            for (int32 I=1; I<=4; ++I)
+            {
+                Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack0%d"),I)));
+                Wait(.28);
+            }
+            Idle();
+            Do([this]() {
+                Check(Target()->GetHitCount()==12 && Combat->GetUltimateSP()==4, TEXT("Full sword chain"));
+                Key(EKeys::Y,true); Key(EKeys::Y,false);
+            });
+            Wait(.45);
+            GardenReady();
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { Key(EKeys::J,true); });
+            Steps.Add([this]() { return Action()==TEXT("Attack42"); });
+            Do([this]() { Key(EKeys::J,false); });
+            Steps.Add([this]() { return Garden()->bDead; });
+            GardenReady();
+            Do([this]() {
+                const float Z = Pawn->GetActorLocation().Z - Pawn->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+                Check(FMath::Abs(Garden()->Feet().Z - Z) < 3.f, TEXT("Respawn on training floor after slam"));
+            });
+            if (bAudio) EndMix();
+            else Wait(1.);
+        }
+
+        void GardenPlayerDeath()
+        {
+            GardenReady();
+            Pulse();
+            Steps.Add([this]() { return Defense()->IsDefeated(); });
+            Shot(TEXT("down"));
+            Do([this]() { Check(!Combat->GetCurrentLife() && !Garden()->ActiveOriginalSkill, TEXT("Player KO stops incoming attack")); });
+            Steps.Add([this]() { return !Defense()->IsDefeated(); });
+            GardenReady();
+            Do([this]() { Check(Combat->GetCurrentLife()==Combat->GetMaxLife() && !Target()->GetHitCount(),
+                TEXT("Both sides reset")); });
+        }
+
+        void DefenseGuard()
+        {
+            Pulse();
+            Wait(.41);
+            Shot(TEXT("warn"));
+            Counter(EKeys::One,TEXT("Attack11"));
+            Do([this]() {
+                Check(Stock()->GetOrbState().Stars == 1 && Combat->GetCurrentLife() == Combat->GetMaxLife() &&
+                    !Stock()->TryGuardContact(Target()),TEXT("Guard blocks one incoming hit per opener"));
+            });
+            Shot(TEXT("guard"));
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() {
+                Check(!Stock()->GetOrbState().Stars && Stock()->HasCrystalProtection(), TEXT("Followup spent crystal"));
+                UGameplayStatics::ApplyDamage(Pawn, 800.f, nullptr, Target(), UDamageType::StaticClass());
+                Check(Combat->GetCurrentLife() == Combat->GetMaxLife()-400.f,TEXT("Protection halves incoming damage"));
+            });
+            Wait(1.3);
+            Do([this]() { Check(!Stock()->HasCrystalProtection(), TEXT("Crystal protection expires")); });
+        }
+        void DefenseSurge()
+        {
+            Do([this]() { Check(Target() && Defense(), TEXT("Training actor")); });
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Frame(.36f, TEXT("armed"));
+            Tap(EKeys::One, TEXT("Attack11"));
+            Steps.Add([this]() { return Stock()->GetOrbState().Stars == 2; });
+            Shot(TEXT("surge"));
+            Do([this]() {
+                Check(Combat->GetCurrentLife() == Combat->GetMaxLife() && Target()->GetHitCount() >= 2,
+                    TEXT("Receiver mark really burst into opener for two crystals"));
+            });
+            Idle();
+            Wait(.8);
+            Do([this]() { Check(Stock()->GetOrbState().Stars == 2, TEXT("No duplicate reward")); });
+        }
+
+        void DefenseShield()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            for (int32 N = 0; N < 3; ++N)
+            {
+                Pulse();
+                ResolvePulse();
+                Wait(.09);
+                Do([this,N]() {
+                    const float Left = Combat->GetMaxLife()*.3f-(N == 2 ? 7000.f : 1500.f*(N+1));
+                    Check(FMath::Abs(Form->GetFormShield()-FMath::Max(0.f,Left)) < .1f &&
+                        FMath::Abs(Combat->GetCurrentLife()-(Combat->GetMaxLife()+FMath::Min(0.f,Left))) < .1f,
+                        TEXT("Absorption and exact overflow"));
+                    Check(N == 2 ? Defense()->HasReactionClip() : !Combat->IsReacting(),TEXT("Only penetration staggers"));
+                });
+                Shot(N == 2 ? TEXT("break") : N == 1 ? TEXT("thin") : TEXT("shield"));
+            }
+            Wait(.58);
+            Do([this]() { Check(!Combat->IsReacting(), TEXT("Control returns after break")); });
+        }
+        void DefenseDodge()
+        {
+            Pulse();
+            Counter(EKeys::LeftShift,TEXT("DodgeBack"));
+            Do([this]() {
+                Check(Defense()->MatrixRemaining()>2.9f && Stock()->GetMatrixCooldown()>11.f &&
+                    Stock()->GetOrbState().bBlueTriplePing && Combat->GetCurrentLife() == Combat->GetMaxLife(),
+                    TEXT("Perfect dodge granted one matrix"));
+                UGameplayStatics::ApplyDamage(Pawn, 1500.f, nullptr, Target(), UDamageType::StaticClass());
+                Check(Combat->GetCurrentLife() == Combat->GetMaxLife(), TEXT("Same dodge covers duplicate contact"));
+            });
+            Shot(TEXT("perfect"));
+            Wait(.28);
+            Steps.Add([this,Start=-1.f]() mutable {
+                if (Start < 0) Start = Target()->GetThreatClock();
+                if (Age() < .72) return false;
+                Check(Defense()->GetThreatRate()==.05f && FMath::IsNearlyEqual(Target()->GetThreatClock()-Start,.036f,.01f),
+                    TEXT("Opponent clock runs at five percent"));
+                return true;
+            });
+            Shot(TEXT("matrix"));
+            Tap(EKeys::One,TEXT("Attack11"));
+            Tap(EKeys::One,TEXT("Attack12"));
+            Do([this]() {
+                auto Balls = Stock()->GetOrbState();
+                Check(Balls.RedStock == 4 && !Balls.bBlueTriplePing && !Balls.bRedTriplePing &&
+                    Combat->GetUltimateSP()==12, TEXT("One stock triple and no second color"));
+            });
+            Idle();
+            Steps.Add([this]() { return Defense()->MatrixRemaining() <= 0; });
+            Do([this]() { Check(Defense()->GetThreatRate()==1.f, TEXT("Opponent clock recovered")); });
+            Pulse();
+            Counter(EKeys::LeftShift,TEXT("DodgeBack"));
+            Do([this]() {
+                Check(Stock()->GetMatrixCooldown()>0.f && Defense()->MatrixRemaining()==0.f &&
+                    !Stock()->GetOrbState().bRedTriplePing && Combat->GetCurrentLife()==Combat->GetMaxLife(),
+                    TEXT("Ordinary dodge during cooldown"));
+            });
+            Shot(TEXT("ordinary"));
+            Steps.Add([this]() { return Stock()->GetMatrixCooldown() <= 0.f; });
+            Pulse();
+            Counter(EKeys::LeftShift,TEXT("DodgeBack"));
+            Do([this]() { Check(Defense()->MatrixRemaining()>2.9f && Stock()->GetOrbState().bRedTriplePing,
+                TEXT("New perfect dodge after cooldown")); });
+        }
+
+        void DefenseLife()
+        {
+            Pulse();
+            ResolvePulse();
+            Wait(.06);
+            Do([this]() {
+                Check(Defense()->HasReactionClip() && Combat->GetCurrentLife()==Combat->GetMaxLife()-1500.f, TEXT("Sword hit reaction"));
+                Key(EKeys::J,true);
+            });
+            Wait(.05);
+            Do([this]() { Key(EKeys::J,false); Check(Action().IsNone() && Combat->IsReacting(),TEXT("No action in hitstun")); });
+            Shot(TEXT("hurt"));
+            Wait(.46);
+            Tap(EKeys::One,TEXT("Attack11"));
+            Do([this]() {
+                Combat->SetUltimateSP(53);
+                Form->AddStarlight(75.f);
+                UGameplayStatics::ApplyDamage(Pawn, 25000.f, nullptr, Target(), UDamageType::StaticClass());
+                Check(Combat->GetCurrentLife() > 0.f && Stock()->GetOrbState().Stars==1, TEXT("Lethal hit can be guarded"));
+            });
+            Wait(.63);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, 25000.f, nullptr, Target(), UDamageType::StaticClass());
+                Check(Defense()->IsDefeated() && Defense()->HasReactionClip() && Combat->GetCurrentLife()==0.f,
+                    TEXT("Late guard fails, death interrupts"));
+                Key(EKeys::T,true); Key(EKeys::T,false);
+            });
+            Wait(.72);
+            Shot(TEXT("down"));
+            Wait(.91);
+            Shot(TEXT("fall"));
+            Do([this]() {
+                Key(EKeys::LeftShift,true); Key(EKeys::LeftShift,false);
+                Check(!Target() && Combat->IsReacting() && Action().IsNone(),TEXT("Removing stand cannot bypass defeat"));
+            });
+            Steps.Add([this]() { return !Defense()->IsDefeated(); });
+            Do([this]() {
+                Check(Combat->GetCurrentLife()==Combat->GetMaxLife() && !Combat->IsReacting() && !Axe() &&
+                    !Stock()->GetOrbState().Stars && Stock()->GetOrbState().RedStock==5 && !Combat->GetUltimateSP() &&
+                    Form->GetStarlight()==0.f && !Stock()->GetMatrixCooldown(),TEXT("Reset resources and cooldowns"));
+            });
+            Wait(.2);
+            Shot(TEXT("back"));
+            Tap(EKeys::J,TEXT("Attack01"));
+        }
+        void DefenseAxe()
+        {
+            Do([this]() {
+                Check(Target() && Defense(), TEXT("Stand enabled"));
+                Form->AddStarlight(100.f);
+            });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { Key(EKeys::A,true); });
+            Tap(EKeys::LeftShift, TEXT("DodgeTravel"));
+            Do([this]() { Key(EKeys::A,false); });
+            Frame(.13f,TEXT("travel"));
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn,5000.f,nullptr,Target(),UDamageType::StaticClass());
+                Check(Combat->GetCurrentLife()==Combat->GetMaxLife() && Form->GetFormShield()>3100.f &&
+                    Defense()->MatrixRemaining()>3.f,TEXT("Axe directional i-frames precede shield"));
+            });
+            Frame(.45f,TEXT("late"));
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn,5000.f,nullptr,Target(),UDamageType::StaticClass());
+                Check(!Form->GetFormShield() && Combat->GetCurrentLife()<Combat->GetMaxLife(),
+                    TEXT("No invulnerability in recovery"));
+            });
+            Wait(.8);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn,30000.f,nullptr,Target(),UDamageType::StaticClass());
+                Check(Defense()->IsDefeated() && Defense()->HasReactionClip() && !Defense()->MatrixRemaining(),
+                    TEXT("Axe defeat interrupts matrix"));
+            });
+            Wait(1.3);
+            Shot(TEXT("axe-down"));
+            Steps.Add([this]() { return !Defense()->IsDefeated(); });
+            Wait(.32);
+            Shot(TEXT("restored"));
+            Do([this]() {
+                Check(!Axe() && !Stock()->GetOrbState().bBlueTriplePing && !Stock()->GetMatrixCooldown() &&
+                    !Combat->IsReacting() && Combat->GetCurrentLife()==Combat->GetMaxLife() &&
+                    !Form->GetFormShield() && !Target()->GetHitCount(), TEXT("Fresh sword stance and target on revival"));
+            });
+        }
+        void DefenseSpar()
+        {
+            Do([this]() {
+                Check(Target() && Defense() && Target()->IsSparring(),TEXT("Sparring entry auto-enabled"));
+            });
+            Do([this]() {
+                Defense()->ResetPlayer();
+                Combat->RestoreLife(Combat->GetMaxLife());
+                Key(EKeys::Y,true); Key(EKeys::Y,false);
+            });
+            Steps.Add([this]() { return Target()->GetWarningLeft() > 0.f; });
+            Shot(TEXT("windup"));
+            Do([this]() { Key(EKeys::U,true); Key(EKeys::U,false); });
+            ResolvePulse();
+            Do([this]() { Check(!Target()->IsSparring(),TEXT("Cancel queued attack")); });
+            Wait(1.3);
+            Do([this]() { Check(!Target()->GetWarningLeft(),TEXT("Off remains quiet")); });
+            Pulse();
+            Do([this]() { Key(EKeys::D,true); });
+            ResolvePulse();
+            Do([this]() { Key(EKeys::D,false); Check(!Combat->IsReacting() && !Defense()->MatrixRemaining(),
+                TEXT("Free movement dodges a fixed area without triggering matrix")); });
+            Wait(.36);
+            Do([this]() { Key(EKeys::Y,true); Key(EKeys::Y,false); });
+            Wait(.2);
+            Do([this]() { Key(EKeys::U,true); Key(EKeys::U,false); });
+            Steps.Add([this]() { return Target()->GetWarningLeft() > 0.f; });
+            ResolvePulse();
+            Do([this]() { Check(Combat->IsReacting() && Defense()->HasReactionClip(), TEXT("Re-enabled automatic pulse")); });
+        }
+        void DefenseShow()
+        {
+            const bool bAudio = FParse::Param(FCommandLine::Get(), TEXT("StrikeMix"));
+            if (bAudio) StartMix();
+            else { Wait(0.); Wait(.35); }
+            Pulse();
+            Counter(EKeys::Two,TEXT("Attack21"));
+            Do([this]() { Check(Stock()->GetOrbState().Stars==1,TEXT("Blue guard")); });
+            Idle();
+            Pulse();
+            ResolvePulse();
+            Wait(.55);
+            Pulse();
+            Counter(EKeys::LeftShift,TEXT("DodgeBack"));
+            Do([this]() { Check(Defense()->MatrixRemaining()>0.f,TEXT("Perfect dodge")); });
+            Wait(.48);
+            Tap(EKeys::One,TEXT("Attack11"));
+            Tap(EKeys::One,TEXT("Attack12"));
+            Idle();
+            if (bAudio) EndMix();
+            else Wait(1.);
+        }
+
+        void StrikeContact()
+        {
+            Do([this]() { Check(Target() && !Target()->GetHitCount() && !Combat->GetUltimateSP(), TEXT("Fresh independent target")); });
+            Shot(TEXT("ready"));
+            Tap(EKeys::J, TEXT("Attack01"));
+            Frame(.08f, TEXT("swing"));
+            Frame(.18f, TEXT("hit"));
+            Frame(.34f, TEXT("number"));
+            Idle();
+            Do([this]() {
+                Check(Target()->GetHitCount() == 1 && Target()->GetLostHealth() == 600 && Combat->GetUltimateSP() == 1,
+                    TEXT("One real contact for 60 percent and one SP"));
+                Target()->AddActorWorldOffset(Pawn->GetActorForwardVector() * 3000.);
+            });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Idle();
+            Do([this]() {
+                Check(Target()->GetHitCount() == 1 && Combat->GetUltimateSP() == 1, TEXT("Miss has no SP or damage"));
+                Key(EKeys::Y, true); Key(EKeys::Y, false);
+            });
+            Wait(.16);
+            Do([this]() { Check(Target() && Target()->GetLostHealth() == 0, TEXT("Reset in front")); });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Do([this]() { Motion->StopAction(); });
+            Wait(.65);
+            Do([this]() {
+                Check(!Target()->GetHitCount() && Combat->GetUltimateSP() == 1, TEXT("Cancel before contact"));
+                Key(EKeys::T, true); Key(EKeys::T, false);
+            });
+            Wait(.15);
+            Do([this]() { Check(!Target(), TEXT("Target removed")); });
+            Shot(TEXT("off"));
+        }
+
+        void StrikeMark()
+        {
+            Do([this]() { Check(Target() != nullptr, TEXT("Target enabled")); });
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Frame(.26f, TEXT("mark"));
+            Idle();
+            Wait(.85);
+            Do([this]() {
+                Check(Target()->GetHitCount() == 2 && Target()->GetLostHealth() == 2000 &&
+                    !Combat->GetUltimateSP(), TEXT("Blue contact and one delayed burst, no basic credit"));
+            });
+            // The first follow-up window has expired. Re-open and spend while its mark is pending.
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Frame(.28f, TEXT("reopen"));
+            Tap(EKeys::Two, TEXT("Attack22"));
+            Idle();
+            Do([this]() {
+                Check(Target()->GetHitCount() == 13 && Target()->GetLostHealth() == 4000 + 9 * 1173 &&
+                    Combat->GetUltimateSP() == 12, TEXT("Blue triple, nine hits with SS bonus"));
+            });
+        }
+        void StrikeSword()
+        {
+            const bool bRecord = FParse::Param(FCommandLine::Get(), TEXT("StrikeMix"));
+            if (bRecord) StartMix();
+            Do([this]() { Check(Target() != nullptr, TEXT("Target enabled")); });
+            Shot(TEXT("ready"));
+            for (int32 I = 1; I <= 4; ++I)
+            {
+                Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack0%d"), I)));
+                Frame(I == 4 ? .86f : .28f, I == 1 ? TEXT("first") : I == 2 ? TEXT("second") :
+                    I == 3 ? TEXT("third") : TEXT("fourth"));
+            }
+            Idle();
+            Do([this]() {
+                Check(Target()->GetHitCount() == 10 && Target()->GetLostHealth() == 5100 &&
+                    Combat->GetUltimateSP() == 4, TEXT("Four basic attacks, ten contacts, SP once per instance"));
+            });
+            Shot(TEXT("done"));
+            if (bRecord) EndMix();
+        }
+
         void StartMix()
         {
             Do([this]() {
@@ -753,6 +1417,29 @@ namespace NanamiPresentation
     IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiShow##Name, "PGR.Presentation." #Name, EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter) \
     bool FNanamiShow##Name::RunTest(const FString&) { return NanamiPresentation::Run(*this, &NanamiPresentation::FReplay::Name); }
 
+NANAMI_SHOW_CASE(GardenReceive)
+NANAMI_SHOW_CASE(GardenInterrupt)
+NANAMI_SHOW_CASE(GardenGuard)
+NANAMI_SHOW_CASE(GardenDodge)
+NANAMI_SHOW_CASE(GardenAir)
+NANAMI_SHOW_CASE(GardenSmash)
+NANAMI_SHOW_CASE(GardenDeath)
+NANAMI_SHOW_CASE(GardenRecoil)
+NANAMI_SHOW_CASE(GardenShield)
+NANAMI_SHOW_CASE(GardenAuto)
+NANAMI_SHOW_CASE(GardenShow)
+NANAMI_SHOW_CASE(GardenPlayerDeath)
+NANAMI_SHOW_CASE(DefenseGuard)
+NANAMI_SHOW_CASE(DefenseSurge)
+NANAMI_SHOW_CASE(DefenseDodge)
+NANAMI_SHOW_CASE(DefenseShield)
+NANAMI_SHOW_CASE(DefenseLife)
+NANAMI_SHOW_CASE(DefenseAxe)
+NANAMI_SHOW_CASE(DefenseSpar)
+NANAMI_SHOW_CASE(DefenseShow)
+NANAMI_SHOW_CASE(StrikeContact)
+NANAMI_SHOW_CASE(StrikeSword)
+NANAMI_SHOW_CASE(StrikeMark)
 NANAMI_SHOW_CASE(Move)
 NANAMI_SHOW_CASE(Rest)
 NANAMI_SHOW_CASE(RestAttack)

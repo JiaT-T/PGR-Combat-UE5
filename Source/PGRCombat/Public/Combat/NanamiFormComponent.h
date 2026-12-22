@@ -107,6 +107,7 @@ public:
 
     // 红蓝技能结算后补充星芒，取值限制在零至一百。
     void AddStarlight(float Amount);
+    void ResetTrainingForm();
 
     // 记录一次新的物理按下，并开始计长按阈值。
     void PressYellow(bool bFromHud = false);

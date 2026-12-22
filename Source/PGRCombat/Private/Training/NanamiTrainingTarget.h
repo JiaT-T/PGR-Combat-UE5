@@ -1,0 +1,115 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Camera/CameraModifier.h"
+#include "Combat/NanamiStrike.h"
+#include "GameFramework/Actor.h"
+#include "NanamiTrainingTarget.generated.h"
+
+class UCombatComponent;
+class UCombatMotionComponent;
+class UNanamiFormComponent;
+class UNanamiOrbComponent;
+class USoundWave;
+
+UCLASS()
+class UNanamiImpactCamera : public UCameraModifier
+{
+    GENERATED_BODY()
+
+public:
+    void Kick(const NanamiStrike::FWindow& Window);
+    virtual bool ModifyCamera(float DeltaTime, FMinimalViewInfo& InOutPOV) override;
+    void Clear() { Remaining = 0.f; }
+
+private:
+    float Remaining = 0.f;
+    float Duration = 0.f;
+    float Intensity = 0.f;
+    float Hz = 0.f;
+};
+
+class AGardenerOpponent;
+
+// The real opponent receives gameplay hits. Isolated automation can exercise
+// the same damage and resource path with a fixed, non-rendering receiver.
+UCLASS(NotPlaceable, Transient)
+class ANanamiTrainingTarget : public AActor
+{
+    GENERATED_BODY()
+
+public:
+    ANanamiTrainingTarget();
+    void Place(ACharacter& Player);
+    void SetSparring(bool bEnabled);
+    void QueuePulse();
+    AGardenerOpponent* GetGardener() const { return Gardener; }
+    bool IsDefeated() const { return HP <= 0; }
+    void KickCamera(const NanamiStrike::FWindow& W) { if (Camera.IsValid()) Camera->Kick(W); }
+    bool IsSparring() const { return bSparring; }
+    float GetWarningLeft() const { return WarningLeft; }
+    float GetThreatClock() const { return ThreatClock; }
+    FTransform LimitAttackTravel(const FTransform& WorldMotion) const;
+    virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual float TakeDamage(float Amount, const FDamageEvent& Event, AController* Source, AActor* Causer) override;
+    int32 GetHitCount() const { return Hits; }
+    int32 GetLostHealth() const { return MaxHP - HP; }
+
+private:
+    friend class AGardenerOpponent;
+    int32 AcceptDamage(float Amount, AController* Source, AActor* Causer);
+    int32 ReceivingMissile() const { return CurrentMissile; }
+    bool PlaceGardener(const FVector& At);
+    void UpdateOpponent(float Dt);
+    UPROPERTY() TObjectPtr<AGardenerOpponent> Gardener;
+    int32 CurrentMissile = 0;
+    FVector ImpactForward = FVector::ForwardVector;
+    FVector ImpactCenter = FVector::ZeroVector;
+    int32 NextAttack = 1;
+    int32 MaxHP = 1000000;
+    static constexpr int32 Attack = 1000;
+    float Radius = 46.f;
+    int32 HP = MaxHP;
+    int32 Hits = 0;
+    int64 Instance = 0;
+    FName Section;
+    NanamiStrike::FTrack Track;
+    TWeakObjectPtr<ACharacter> Attacker;
+    TWeakObjectPtr<UCombatComponent> Combat;
+    TWeakObjectPtr<UCombatMotionComponent> Motion;
+    TWeakObjectPtr<UNanamiFormComponent> Form;
+    TWeakObjectPtr<UNanamiOrbComponent> Orbs;
+    TWeakObjectPtr<UNanamiImpactCamera> Camera;
+
+    TWeakObjectPtr<class UNanamiDefenseComponent> Defense;
+    static constexpr float WindUp = 1.4f;
+    static constexpr float DangerRadius = 205.f;
+    float ThreatClock = 0.f;
+    float WarningLeft = 0.f;
+    float NextWarning = 0.f;
+    bool bSparring = false;
+    bool bStrong = false;
+    int32 PulseCount = 0;
+    FVector Center = FVector::ZeroVector;
+    void UpdatePulses(float Delta);
+
+    void AdvanceStrikes();
+    void DetonateMark();
+    double DetonateAt = -1.;
+    int32 MarkMagic = 0;
+    int64 MarkSource = 0;
+    bool bResolvingMark = false;
+    void Contact(const NanamiStrike::FWindow& Window, int32 Frame, int32 Index, const FTransform& Emitter);
+    void ReleaseImpact();
+    void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied);
+    bool bCinematic = false;
+    double DefeatedAt = -100.;
+    double ReleaseAt = -100.;
+    double LastSound = -100.;
+    double LastStop = -100.;
+    float OriginalRate = 1.f;
+    int32 HeldMontage = INDEX_NONE;
+    int32 SoundIndex = 0;
+    UPROPERTY() TArray<TObjectPtr<USoundWave>> HitSounds;
+};

@@ -1,4 +1,8 @@
 #include "Camera/TrainingPlayerController.h"
+#include "Training/NanamiTrainingTarget.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "Misc/CommandLine.h"
 #if WITH_DEV_AUTOMATION_TESTS && __has_include("Tests/Study/NanamiOriginalSPStudy.h")
 #include "Tests/Study/NanamiOriginalSPStudy.h"
 #include "Misc/CommandLine.h"
@@ -92,6 +96,10 @@ void ATrainingPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 void ATrainingPlayerController::SetupInputComponent()
 {
     Super::SetupInputComponent();
+    InputComponent->BindKey(EKeys::T, IE_Pressed, this, &ThisClass::ToggleTarget);
+    InputComponent->BindKey(EKeys::Y, IE_Pressed, this, &ThisClass::PlaceTarget);
+    InputComponent->BindKey(EKeys::U, IE_Pressed, this, &ThisClass::ToggleSparring);
+    InputComponent->BindKey(EKeys::I, IE_Pressed, this, &ThisClass::PulseTarget);
     InputComponent->BindAxisKey(EKeys::MouseX, this, &ThisClass::OrbitYaw);
     InputComponent->BindAxisKey(EKeys::MouseY, this, &ThisClass::OrbitPitch);
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ThisClass::Zoom);
@@ -168,6 +176,7 @@ void ATrainingPlayerController::UpdateRotation(float DeltaTime)
         // 给贴地仰视留出下沿空间，在宽屏训练场也能看见站姿的脚部。
         PlayerCameraManager->ViewPitchMax = 10.0f;
         bInitializeOrbit = false;
+        if (FParse::Param(FCommandLine::Get(), TEXT("NanamiTarget")) || FParse::Param(FCommandLine::Get(), TEXT("NanamiGardener"))) PlaceTarget();
     }
     Super::UpdateRotation(DeltaTime);
 }
@@ -201,4 +210,44 @@ void ATrainingPlayerController::Zoom(FKey Key)
         const float Step = Key == EKeys::MouseScrollUp ? -ZoomStep : ZoomStep;
         Arm->TargetArmLength = FMath::Clamp(Arm->TargetArmLength + Step, float(ZoomRange.X), float(ZoomRange.Y));
     }
+}
+
+ANanamiTrainingTarget* ATrainingPlayerController::GetTrainingTarget() const
+{
+    return Target.Get();
+}
+
+void ATrainingPlayerController::ToggleTarget()
+{
+    if (Target.IsValid())
+    {
+        Target->Destroy();
+        Target.Reset();
+    }
+    else PlaceTarget();
+}
+
+void ATrainingPlayerController::ToggleSparring()
+{
+    if (Target.IsValid()) Target->SetSparring(!Target->IsSparring());
+}
+
+void ATrainingPlayerController::PulseTarget()
+{
+    if (Target.IsValid()) Target->QueuePulse();
+}
+
+void ATrainingPlayerController::PlaceTarget()
+{
+    ACharacter* CharacterPawn = GetCharacter();
+    if (!CharacterPawn || !IsLocalPlayerController() || GetNetMode() != NM_Standalone ||
+        !GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"))) return;
+    if (!Target.IsValid())
+    {
+        FActorSpawnParameters Params;
+        Params.Owner = this;
+        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        Target = GetWorld()->SpawnActor<ANanamiTrainingTarget>(Params);
+    }
+    if (Target.IsValid()) Target->Place(*CharacterPawn);
 }
