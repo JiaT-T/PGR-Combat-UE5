@@ -100,7 +100,7 @@ private:
     // 首次播放匹配的蒙太奇时读取七实的特效时间线。
     bool ReadCues();
     // 预读只准备资源，播放时机仍由当前蒙太奇的 Pending 决定。
-    void PrefetchUltimateClip(const FString& ClipName);
+    void PrefetchClip(const FString& ClipName);
     static TUniquePtr<FClip> ReadClip(const FString& ClipName, const FString& ClipFile);
     FString LayerMaterialPath(const FString& Scope, const FString& Asset) const;
     // 读取几何快照并缓存帧索引。
@@ -130,7 +130,7 @@ private:
     TArray<FPlayback> Active;
     TMap<FString, TUniquePtr<FClip>> Clips;
     // A null entry reserves a clip during its file read. Keep the handles across casts and GC.
-    TMap<FString, TSharedPtr<FStreamableHandle>> UltimateLoads;
+    TMap<FString, TSharedPtr<FStreamableHandle>> ClipLoads;
     uint32 LoadGeneration = 0;
     TWeakObjectPtr<USkeletalMeshComponent> CharacterMesh;
     TWeakObjectPtr<UAnimInstance> PlannedAnim;

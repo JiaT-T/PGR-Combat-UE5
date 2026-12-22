@@ -77,5 +77,7 @@ float4 WeightPS(FWeightInterpolants In, bool Front : SV_IsFrontFace) : SV_Target
     CalcMaterialParameters(P, MaterialInputs, In.Position, Front);
     // R is blended with SrcAlpha / InvSrcAlpha. Do not premultiply here.
     float A = GetMaterialOpacity(MaterialInputs);
-    return float4(A, 0, 0, A);
+    // Where a second channel is bound, G accumulates coverage A + (1-A)*G.
+    // This lets the training scene preserve its own highlights under the FX.
+    return float4(A, 1, 0, A);
 }

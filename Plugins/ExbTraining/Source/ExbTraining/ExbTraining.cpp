@@ -28,6 +28,7 @@
 #include "GlobalShader.h"
 #include "Modules/ModuleManager.h"
 #include "PixelShaderUtils.h"
+#include "ExbEffectWeights.h"
 #include "PostProcess/PostProcessMaterialInputs.h"
 #include "RenderGraphBuilder.h"
 #include "RHIStaticStates.h"
@@ -41,8 +42,14 @@
 struct FExbTranslucency
 {
     TMap<const FSceneView*, FScreenPassTextureSlice> ByView;
+    TMap<const FSceneView*, FScreenPassTexture> Effects;
 };
 RDG_REGISTER_BLACKBOARD_STRUCT(FExbTranslucency);
+
+void SubmitExbEffectWeights(FRDGBuilder& Graph, const FSceneView& View, FRDGTextureRef Texture, const FIntRect& Rect)
+{
+    Graph.Blackboard.GetOrCreate<FExbTranslucency>().Effects.Add(&View, FScreenPassTexture(Texture, Rect));
+}
 
 namespace Exb
 {
@@ -62,7 +69,7 @@ static FScreenPassTexture RecordLayers(FRDGBuilder& Graph, const FSceneView& Vie
 
 static TAutoConsoleVariable<int32> PassMode(TEXT("pgr.ExbView"), 1,
     TEXT("0 stock + original lookup, 1 composite, 2 scene weight, 3 threshold, 4 halo, ")
-    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR, 8 dynamic sources (pawn/FX/sky), 9 coverage"));
+    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR, 8 dynamic sources (pawn/FX/sky), 9 coverage, 10 material weight and coverage"));
 
 class FExbPackPS final : public FGlobalShader
 {
@@ -79,6 +86,8 @@ class FExbPackPS final : public FGlobalShader
         SHADER_PARAMETER_SAMPLER(SamplerState, GridSampler)
         SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture2D, Translucency)
         SHADER_PARAMETER(FVector4f, LayerRect)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EffectWeights)
+        SHADER_PARAMETER(FVector4f, EffectRect)
         SHADER_PARAMETER(FVector3f, BodyMin)
         SHADER_PARAMETER(FVector3f, BodyMax)
         SHADER_PARAMETER(int32, DynamicMask)
@@ -140,6 +149,16 @@ static FScreenPassTexture Draw(FRDGBuilder& Graph, const FSceneView& View,
     P->Translucency = Layer ? Layer->TextureSRV : Scene.TextureSRV;
     P->LayerRect = Layer ? FVector4f(Layer->ViewRect.Width(), Layer->ViewRect.Height(),
         Layer->ViewRect.Min.X, Layer->ViewRect.Min.Y) : FVector4f(0,0,0,0);
+    const auto* Effects = Layers && (State.MaskBits & 2) ? Layers->Effects.Find(&View) : nullptr;
+    P->EffectWeights = Effects ? Effects->Texture : Scene.TextureSRV->Desc.Texture;
+    P->EffectRect = Effects ? FVector4f(Effects->ViewRect.Width(), Effects->ViewRect.Height(),
+        Effects->ViewRect.Min.X, Effects->ViewRect.Min.Y) : FVector4f(0,0,0,0);
+#if WITH_DEV_AUTOMATION_TESTS
+    static const bool bTrace = FParse::Param(FCommandLine::Get(), TEXT("TraceNanamiBloom"));
+    if (bTrace && Effects)
+        UE_LOG(LogTemp, Display, TEXT("EXB_MATERIAL_WEIGHTS %llu %dx%d"), uint64(GFrameCounterRenderThread),
+            Effects->ViewRect.Width(), Effects->ViewRect.Height());
+#endif
     P->Eye = FVector3f(View.ViewMatrices.GetViewOrigin());
     P->Grid = State.Grid;
     P->Mask = State.Mask;
@@ -277,7 +296,7 @@ public:
         auto* Viewport = Client ? Client->Viewport : nullptr;
         const int32 Mode = PassMode.GetValueOnGameThread();
         if (!Viewport || Viewport->GetDisplayOutputFormat() != EDisplayOutputFormat::SDR_sRGB ||
-            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 9 ||
+            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 10 ||
             !CoreW.IsValid() || !CoreW->GetResource() || !CoreW->TextureReference.TextureReferenceRHI ||
             !VeilW.IsValid() || !VeilW->GetResource() || !VeilW->TextureReference.TextureReferenceRHI ||
             !Grid.IsValid() || !Mask.IsValid() || !Table.IsValid() ||

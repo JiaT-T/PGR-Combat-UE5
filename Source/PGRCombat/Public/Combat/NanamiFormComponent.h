@@ -9,6 +9,7 @@
 class AGameModeBase;
 class UCombatComponent;
 class UCombatMotionComponent;
+struct FNanamiActionSounds;
 
 UENUM(BlueprintType)
 enum class ENanamiWeaponForm : uint8
@@ -36,6 +37,7 @@ class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent, public IComba
 public:
     // 只在有待结算动作标记时启用 Tick。
     UNanamiFormComponent();
+    FNanamiActionSounds* GetActionSounds() const { return ActionSounds.Get(); }
 
     bool HandleCombatInput(ECombatCommand Command, ECombatInputPhase Phase, const FVector& WorldDirection) override;
     void CancelPendingCombatInput() override { CancelYellow(); }
@@ -107,9 +109,10 @@ public:
     void AddStarlight(float Amount);
 
     // 记录一次新的物理按下，并开始计长按阈值。
-    void PressYellow();
+    void PressYellow(bool bFromHud = false);
     // 识别短按松手，或结束本次已经启动的长按。
-    void ReleaseYellow();
+    void ReleaseYellow(bool bFromHud = false);
+    void CancelHudYellow() { if (bYellowPressed && bYellowFromHud) CancelYellow(); }
     // 丢弃未成立的手势，也可结束已启动的攻击。
     void CancelYellow();
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
@@ -128,6 +131,7 @@ protected:
     void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* TickFunction) override;
 
 private:
+    TSharedPtr<FNanamiActionSounds> ActionSounds;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FPGRYellowClockProbe;
 #endif
@@ -187,6 +191,7 @@ private:
     bool bOverloadCharged = false;
     double YellowPressedAt = 0.0;
     bool bYellowPressed = false;
+    bool bYellowFromHud = false;
     bool bHoldThresholdReached = false;
     int64 LastStartedInstanceId = 0;
     int64 AxeInstanceId = 0;

@@ -19,6 +19,10 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Border.h"
 #include "Components/TextBlock.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/Character.h"
+#include "Rendering/DrawElements.h"
+#include "Styling/CoreStyle.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
@@ -106,6 +110,28 @@ namespace
         Image->SetRenderScale(FVector2D(Fraction, 1.f));
     }
 
+    const FLinearColor ShieldColor(.075f, .69f, .92f, 1.f);
+
+    // Use the child's paint geometry so the rings follow the canvas anchors, viewport scale and DPI.
+    void DrawArc(FSlateWindowElementList& Draw, int32 Layer, const UWidget* Target, float Radius,
+        float Start, float Span, float Width, const FLinearColor& Color)
+    {
+        if (!Target || !Target->IsVisible() || FMath::IsNearlyZero(Span)) return;
+        const FGeometry& Geometry = Target->GetPaintSpaceGeometry();
+        const FVector2f Center = FVector2f(Geometry.GetLocalSize()) * .5f;
+        if (Center.X <= 0.f || Center.Y <= 0.f) return;
+        const int32 Steps = FMath::Max(2, FMath::CeilToInt(FMath::Abs(Span) / 5.f));
+        TArray<FVector2f> Points;
+        Points.Reserve(Steps + 1);
+        for (int32 Index = 0; Index <= Steps; ++Index)
+        {
+            const float Angle = FMath::DegreesToRadians(Start + Span * Index / Steps);
+            Points.Add(Center + Radius * FVector2f(FMath::Cos(Angle), FMath::Sin(Angle)));
+        }
+        FSlateDrawElement::MakeLines(Draw, Layer, Geometry.ToPaintGeometry(), MoveTemp(Points),
+            ESlateDrawEffect::None, Color, true, Width);
+    }
+
     // 保留同一个画布槽，只替换库存弧的静态贴图。
     void SetPreviewArc(UImage* Image, UTexture2D* Texture)
     {
@@ -168,6 +194,14 @@ void UNanamiAbilityWidget::NativeConstruct()
         Joystick->SetVisibility(ESlateVisibility::Collapsed);
     }
 #endif
+    ConfigureVitals();
+    DodgePanel = GetWidgetFromName(TEXT("Dodge"));
+    bUseDodgeArcs = DodgePanel && !DodgeRadialAtlas;
+    if (bUseDodgeArcs)
+    {
+        if (DodgeCharge) DodgeCharge->SetVisibility(ESlateVisibility::Collapsed);
+        if (UWidget* Rim = GetWidgetFromName(TEXT("DodgeRim"))) Rim->SetVisibility(ESlateVisibility::Collapsed);
+    }
     if (EnergyAmount && EnergyBackground)
     {
         UCanvasPanelSlot* FillSlot = Cast<UCanvasPanelSlot>(EnergyAmount->Slot);
@@ -181,7 +215,7 @@ void UNanamiAbilityWidget::NativeConstruct()
         {
             if (const UCanvasPanelSlot* IconSlot = Cast<UCanvasPanelSlot>(YellowOrbIcon->Slot))
             {
-                YellowOrbButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("RuntimeYellowOrbButton"));
+                YellowOrbButton = WidgetTree->ConstructWidget<UNanamiYellowOrbButton>(UNanamiYellowOrbButton::StaticClass(), TEXT("RuntimeYellowOrbButton"));
                 FButtonStyle Style;
                 FSlateBrush NoDraw;
                 NoDraw.DrawAs = ESlateBrushDrawType::NoDrawType;
@@ -205,7 +239,8 @@ void UNanamiAbilityWidget::NativeConstruct()
     }
     if (YellowOrbButton)
     {
-        YellowOrbButton->OnClicked.AddUniqueDynamic(this, &ThisClass::OnYellowOrbClicked);
+        YellowOrbButton->OnPressed.AddUniqueDynamic(this, &ThisClass::OnYellowOrbPressed);
+        YellowOrbButton->OnReleased.AddUniqueDynamic(this, &ThisClass::OnYellowOrbReleased);
     }
     NativeAxeSweep = Cast<UImage>(GetWidgetFromName(TEXT("NativeFormSweepAxe")));
     NativeSwordSweep = Cast<UImage>(GetWidgetFromName(TEXT("NativeFormSweepSword")));
@@ -246,7 +281,8 @@ void UNanamiAbilityWidget::NativeDestruct()
     BindUltimateSource(nullptr);
     if (YellowOrbButton)
     {
-        YellowOrbButton->OnClicked.RemoveDynamic(this, &ThisClass::OnYellowOrbClicked);
+        YellowOrbButton->OnPressed.RemoveDynamic(this, &ThisClass::OnYellowOrbPressed);
+        YellowOrbButton->OnReleased.RemoveDynamic(this, &ThisClass::OnYellowOrbReleased);
     }
     if (UltimateButton)
     {
@@ -270,6 +306,7 @@ void UNanamiAbilityWidget::NativeDestruct()
     OrbSource.Reset();
     if (UNanamiFormComponent* Form = FormSource.Get())
     {
+        Form->CancelHudYellow();
         Form->OnWeaponFormChanged.RemoveDynamic(this, &ThisClass::RefreshForm);
         Form->OnResourcesChanged.RemoveAll(this);
         Form->OnBlazingEmblemChanged.RemoveAll(this);
@@ -289,6 +326,7 @@ void UNanamiAbilityWidget::OnPossessedPawnChanged(APawn* OldPawn, APawn* NewPawn
     UNanamiOrbComponent* Orbs = NewPawn ? NewPawn->FindComponentByClass<UNanamiOrbComponent>() : nullptr;
     if (UNanamiFormComponent* Previous = FormSource.Get())
     {
+        Previous->CancelHudYellow();
         Previous->OnWeaponFormChanged.RemoveDynamic(this, &ThisClass::RefreshForm);
         Previous->OnResourcesChanged.RemoveAll(this);
         Previous->OnBlazingEmblemChanged.RemoveAll(this);
@@ -362,6 +400,7 @@ void UNanamiAbilityWidget::RefreshHudVisibility()
         }
         RefreshUltimateAppearance();
     }
+    if (!bShowHud && FormSource.IsValid()) FormSource->CancelHudYellow();
     SetVisibility(bShowHud ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
 
@@ -444,7 +483,7 @@ void UNanamiAbilityWidget::RefreshNativeHudEffects(double Now)
 
 void UNanamiAbilityWidget::PlayDodgePressCue()
 {
-    if (const UWorld* World = GetWorld(); DodgeRadialAtlas && DodgeCharge && World && UltimateCinematicInstance == 0)
+    if (const UWorld* World = GetWorld(); (bUseDodgeArcs || (DodgeRadialAtlas && DodgeCharge)) && World && UltimateCinematicInstance == 0)
     {
         DodgePressCueStart = World->GetTimeSeconds();
         RefreshDodgePressCue(DodgePressCueStart, false);
@@ -453,8 +492,11 @@ void UNanamiAbilityWidget::PlayDodgePressCue()
 
 void UNanamiAbilityWidget::RefreshDodgePressCue(double Now, bool bReset)
 {
-    // The legacy HUD binds a static arc to the same slot.
-    if (!DodgeRadialAtlas) return;
+    if (!DodgeRadialAtlas)
+    {
+        if (bReset) DodgePressCueStart = -1.0;
+        return;
+    }
     if (bReset)
     {
         DodgePressCueStart = -1.0;
@@ -489,6 +531,13 @@ void UNanamiAbilityWidget::RefreshDodgePressCue(double Now, bool bReset)
 
 void UNanamiAbilityWidget::RefreshDodgePresentation(double Now, bool bReset)
 {
+    if (bUseDodgeArcs)
+    {
+        const UCombatComponent* Source = UltimateSource.Get();
+        DodgeRadialFill = Source ? Source->GetDodgeDisplayFraction() : 1.f;
+        bDodgeRedVisible = Source && Source->IsDodgeDisplayDepleted();
+        return;
+    }
     if (!DodgePaleRing || !DodgeRedRing || !DodgeRadialAtlas || !DodgeRedSweep || !DodgeDial)
     {
         return;
@@ -608,13 +657,14 @@ void UNanamiAbilityWidget::RefreshUltimateAppearance()
 }
 
 // 响应一次真实按钮点击。只有战斗组件成功起播后才会改变 SP。
-void UNanamiAbilityWidget::OnYellowOrbClicked()
+void UNanamiAbilityWidget::OnYellowOrbPressed()
 {
-    if (UNanamiFormComponent* Form = FormSource.Get())
-    {
-        Form->PressYellow();
-        Form->ReleaseYellow();
-    }
+    if (UNanamiFormComponent* Form = FormSource.Get()) Form->PressYellow(true);
+}
+
+void UNanamiAbilityWidget::OnYellowOrbReleased()
+{
+    if (UNanamiFormComponent* Form = FormSource.Get()) Form->ReleaseYellow(true);
 }
 
 void UNanamiAbilityWidget::OnUltimateClicked()
@@ -665,21 +715,24 @@ void UNanamiAbilityWidget::RefreshForm(ENanamiWeaponForm Form)
     bFormKnown = true;
     bLastFormWasAxe = bAxe;
     RefreshUltimateIcon();
-    for (UImage* Image : { YellowOrbIcon.Get(), SwordGaugeTrack.Get(), BasicAttackIcon.Get() })
+    // In play the yellow icon depicts the destination weapon. Static previews keep their authored icon.
+    const bool bShowSword = ActivePreview ? !bAxe : bAxe;
+    if (YellowOrbIcon) YellowOrbIcon->SetVisibility(DisplayWhen(bShowSword));
+    if (YellowOrbAlternate) YellowOrbAlternate->SetVisibility(DisplayWhen(!bShowSword));
+    for (UImage* Image : { SwordGaugeTrack.Get(), BasicAttackIcon.Get() })
     {
         if (Image)
         {
             Image->SetVisibility(DisplayWhen(!bAxe));
         }
     }
-    for (UImage* Image : { YellowOrbAlternate.Get(), AxeGaugeTrack.Get(), BasicAttackAlternate.Get() })
+    for (UImage* Image : { AxeGaugeTrack.Get(), BasicAttackAlternate.Get() })
     {
         if (Image)
         {
             Image->SetVisibility(DisplayWhen(bAxe));
         }
     }
-    RefreshVitals();
     RefreshResources();
     if (const UWorld* World = GetWorld()) RefreshNativeHudEffects(World->GetTimeSeconds());
 }
@@ -695,6 +748,115 @@ void UNanamiAbilityWidget::RefreshUltimateIcon()
     {
         UltimateIcon->SetBrushFromTexture(Texture, false);
     }
+}
+
+// The training map intentionally hides this group. Enable only for the optional reference layout.
+void UNanamiAbilityWidget::ConfigureVitals()
+{
+    UWidget* Vitals = GetWidgetFromName(TEXT("PlayerVitals"));
+    if (!Vitals || !FParse::Param(FCommandLine::Get(), TEXT("NanamiVitals"))) return;
+    Vitals->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Vitals->SetRenderTransformPivot(FVector2D::ZeroVector);
+    Vitals->SetRenderTransformAngle(5.f);
+    Vitals->SetRenderScale(FVector2D(.68, .68));
+    Vitals->SetRenderTranslation(FVector2D(23., -14.));
+
+    if (ShieldAmount || !HealthAmount || !WidgetTree) return;
+    UCanvasPanel* Panel = Cast<UCanvasPanel>(HealthAmount->GetParent());
+    const auto* HealthSlot = Cast<UCanvasPanelSlot>(HealthAmount->Slot);
+    if (Panel && HealthSlot)
+    {
+        ShieldAmount = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("FormShieldAmount"));
+        ShieldAmount->SetBrush(HealthAmount->GetBrush());
+        ShieldAmount->SetColorAndOpacity(ShieldColor);
+        ShieldAmount->SetVisibility(ESlateVisibility::Collapsed);
+        auto* ShieldSlot = Panel->AddChildToCanvas(ShieldAmount);
+        ShieldSlot->SetLayout(HealthSlot->GetLayout());
+        ShieldSlot->SetZOrder(HealthSlot->GetZOrder() + 1);
+    }
+}
+
+int32 UNanamiAbilityWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Cull,
+    FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style, bool bEnabled) const
+{
+    const int32 Top = Super::NativePaint(Args, Geometry, Cull, Draw, Layer, Style, bEnabled) + 1;
+    if (ActivePreview || UltimateCinematicInstance != 0 || !OrbSource.IsValid()) return Top;
+
+    // The numeric count remains uncapped. Each color shows at most three white segments.
+    auto DrawStock = [&](const UImage* First, const UImage* Second, int32 Count, bool bTriple)
+    {
+        const auto* Icon = First && First->IsVisible() ? First : Second;
+        if (bTriple)
+        {
+            // The one-orb triple-ping halo surrounds even an empty color. Its duration is owned by OrbState.
+            DrawArc(Draw, Top, Icon, 45.f, 0.f, 360.f, 14.f, FLinearColor(1.f, 1.f, 1.f, .13f));
+            DrawArc(Draw, Top, Icon, 42.f, 0.f, 360.f, 7.f, FLinearColor(.005f, .008f, .02f, .72f));
+            for (int32 Quadrant = 0; Quadrant < 4; ++Quadrant)
+            {
+                const float Start = Quadrant * 90.f + 6.f;
+                for (float Radius : {40.f, 44.f})
+                    DrawArc(Draw, Top, Icon, Radius, Start, 78.f, 1.5f, FLinearColor(1.f, 1.f, 1.f, .86f));
+            }
+        }
+        for (int32 Index = 0; Index < Count; ++Index)
+            DrawArc(Draw, Top, Icon, 42.f, -65.f - 46.f * Index, -40.f, 4.6f, FLinearColor::White);
+    };
+    const FNanamiOrbState Orbs = OrbSource->GetOrbState();
+    DrawStock(RedOrbIcon, RedOrbAlternate, FMath::Clamp<int32>(Orbs.RedStock, 0, 3), Orbs.bRedTriplePing);
+    DrawStock(BlueOrbIcon, BlueOrbAlternate, FMath::Clamp<int32>(Orbs.BlueStock, 0, 3), Orbs.bBlueTriplePing);
+
+    if (bUseDodgeArcs)
+    {
+        const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.;
+        const double Age = DodgePressCueStart >= 0.0 ? Now - DodgePressCueStart : 1.0;
+        const float Pulse = FMath::Clamp(1.f - static_cast<float>(Age) / .24f, 0.f, 1.f);
+        if (bDodgeRedVisible)
+        {
+            const float Phase = FMath::Fmod(float(Now), 1.f);
+            const float Alpha = .58f + .32f * DodgeClipPulse(Phase, .16f, .25f, .3f, .35f, .4f, .5f);
+            DrawArc(Draw, Top, DodgePanel, 61.f, 0.f, 360.f, 6.f, FLinearColor(.75f, .012f, .02f, Alpha));
+            DrawArc(Draw, Top, DodgePanel, 61.f, Phase * 360.f, 50.f, 4.f, FLinearColor(1.f, .095f, .075f, .8f));
+        }
+        else
+        {
+            DrawArc(Draw, Top, DodgePanel, 62.f, -90.f, 360.f * DodgeRadialFill, 2.8f, FLinearColor(1.f, 1.f, 1.f, .54f));
+            const float Angle = 45.f * FMath::Fmod(float(Now), 8.f);
+            const FLinearColor Tint(1.f, 1.f, 1.f, .68f + Pulse * .32f);
+            for (const float Axis : {-90.f, 90.f})
+                DrawArc(Draw, Top, DodgePanel, 55.f, Axis - 44.f + Angle, 88.f, 3.f + Pulse * 2.f, Tint);
+        }
+    }
+
+    const APlayerController* PC = ControllerSource.Get();
+    const ACharacter* Character = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+    const UCombatComponent* Combat = UltimateSource.Get();
+    const float Shield = FormSource.IsValid() ? FormSource->GetFormShield() : 0.f;
+    if (Shield <= 0.f || !Character || !Combat) return Top;
+    const FVector Head = Character->GetActorLocation() +
+        FVector::UpVector * (Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 13.f);
+    FVector2D Pixel;
+    if (!PC->ProjectWorldLocationToScreen(Head, Pixel, true)) return Top;
+    const FVector2D View = UWidgetLayoutLibrary::GetViewportSize(this);
+    if (View.X <= 0 || View.Y <= 0) return Top;
+    const FVector2f Size(Geometry.GetLocalSize());
+    const float Scale = FMath::Min(Size.X / 1440.f, Size.Y / 648.f);
+    const FVector2f Center = FVector2f(Pixel / View) * Size;
+    const float Life = Combat->GetCurrentLife();
+    const float Capacity = FMath::Max(1.f, FMath::Max(Combat->GetMaxLife(), Life + Shield));
+    auto Bar = [&](float X, float Y, float W, float H, const FLinearColor& Color)
+    {
+        if (W <= 0.f) return;
+        const FPaintGeometry Box = Geometry.ToPaintGeometry(FVector2f(W, H) * Scale,
+            FSlateLayoutTransform(Center + FVector2f(X, Y) * Scale));
+        FSlateDrawElement::MakeBox(Draw, Top, Box, FCoreStyle::Get().GetBrush(TEXT("WhiteBrush")),
+            ESlateDrawEffect::None, Color);
+    };
+    Bar(-48, -5, 96, 12, FLinearColor(0.f, .015f, .036f, .64f));
+    Bar(-47, -4, 94 * Life / Capacity, 7, FLinearColor::White);
+    Bar(-47 + 94 * Life / Capacity, -4, 94 * Shield / Capacity, 7, ShieldColor);
+    const float Energy = FMath::Clamp(Combat->GetUltimateSP() / float(FMath::Max(Combat->GetUltimateSPCost(), 1)), 0.f, 1.f);
+    Bar(-47, 4, 94 * Energy, 2, FLinearColor(.02f, .39f, .84f, 1.f));
+    return Top;
 }
 
 void UNanamiAbilityWidget::RefreshVitals()
@@ -716,7 +878,16 @@ void UNanamiAbilityWidget::RefreshVitals()
             FText::AsNumber(FMath::CeilToInt(Life), &FNumberFormattingOptions::DefaultNoGrouping()),
             FText::AsNumber(FMath::CeilToInt(MaxLife), &FNumberFormattingOptions::DefaultNoGrouping())));
     }
-    ApplyResourceFill(HealthAmount, FMath::Clamp(Life / MaxLife, 0.f, 1.f), true);
+    const float Shield = FormSource.IsValid() ? FormSource->GetFormShield() : 0.f;
+    const float Capacity = FMath::Max(1.f, FMath::Max(MaxLife, Life + Shield));
+    const float HealthFraction = FMath::Clamp(Life / Capacity, 0.f, 1.f);
+    ApplyResourceFill(HealthAmount, HealthFraction, true);
+    if (ShieldAmount)
+    {
+        const auto* SlotInfo = CastChecked<UCanvasPanelSlot>(ShieldAmount->Slot);
+        ShieldAmount->SetRenderTranslation(FVector2D(SlotInfo->GetSize().X * HealthFraction, 0.0));
+        ApplyResourceFill(ShieldAmount, Shield / Capacity, Shield > 0.f);
+    }
     const float EnergyFraction = Combat ? static_cast<float>(Combat->GetUltimateSP()) / FMath::Max(1, Combat->GetUltimateSPCost()) : 0.f;
     ApplyResourceFill(EnergyAmount, FMath::Clamp(EnergyFraction, 0.f, 1.f), true);
 }
@@ -726,6 +897,14 @@ void UNanamiAbilityWidget::RefreshResources()
     const UNanamiFormComponent* Form = FormSource.Get();
     const bool bAxe = ActivePreview ? ActivePreview == AxePreview : Form && Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe;
     const float Fraction = ActivePreview ? 1.f : Form ? Form->GetStarlight() / 100.f : 0.f;
+    if (!ActivePreview)
+    {
+        const float Opacity = Form && Form->CanUseRedBlueOrbs() ? 1.f : .43f;
+        for (UImage* Icon : {RedOrbIcon.Get(), RedOrbAlternate.Get(), BlueOrbIcon.Get(), BlueOrbAlternate.Get()})
+            if (Icon) Icon->SetRenderOpacity(Opacity);
+        if (YellowOrbAlternate) YellowOrbAlternate->SetRenderOpacity(Form && Form->HasStarlightForSwordToAxe() ? 1.f : .43f);
+        if (ShieldAmount) RefreshVitals(); // Shield-only damage is a form resource event.
+    }
     ApplyResourceFill(SwordGaugeFill, Fraction, !bAxe);
     ApplyResourceFill(AxeGaugeFill, Fraction, bAxe);
     if (!OverloadValue) return;
@@ -811,10 +990,10 @@ void UNanamiAbilityWidget::DisplayOrbs(const FNanamiOrbState& State)
     const bool bShowBlueFollowUp = State.bBlueFollowUp && State.BlueStock > 0;
     RedOrbIcon->SetVisibility(DisplayWhen(!bShowRedFollowUp));
     RedOrbAlternate->SetVisibility(DisplayWhen(bShowRedFollowUp));
-    RedOrbTriplePing->SetVisibility(DisplayWhen(State.bRedTriplePing));
+    RedOrbTriplePing->SetVisibility(DisplayWhen(ActivePreview && State.bRedTriplePing));
     BlueOrbIcon->SetVisibility(DisplayWhen(!bShowBlueFollowUp));
     BlueOrbAlternate->SetVisibility(DisplayWhen(bShowBlueFollowUp));
-    BlueOrbTriplePing->SetVisibility(DisplayWhen(State.bBlueTriplePing));
+    BlueOrbTriplePing->SetVisibility(DisplayWhen(ActivePreview && State.bBlueTriplePing));
 
     RedOrbStock->SetText(FText::AsNumber(State.RedStock));
     BlueOrbStock->SetText(FText::AsNumber(State.BlueStock));

@@ -51,6 +51,21 @@ namespace
     constexpr TCHAR YellowExit[] = TEXT("Attack48_Boom");
     const FVector Axe42Pivot(-107.1, 0., 0.); // Atk42Fuzi/DG01
 
+    // Both playback and async streaming use the nine original Atk42Fuzi materials.
+    FString MaterialClip(const FString& Clip)
+    {
+        return Clip == AxeWeapon ? FString(Axe42Fuzi) : Clip;
+    }
+
+    bool PrepareSwitchEffects()
+    {
+#if !UE_BUILD_SHIPPING
+        static const bool bDisabled = FParse::Param(FCommandLine::Get(), TEXT("PGRSkipSwitchPrefetch"));
+        if (bDisabled) return false;
+#endif
+        return FApp::CanEverRender();
+    }
+
     bool IsWeaponCase(const FString& Anchor)
     {
         return Anchor == TEXT("WeaponCase1") || Anchor == TEXT("WeaponCase2") || Anchor == TEXT("WeaponCase3");
@@ -253,8 +268,18 @@ void UNanamiLocalVfxComponent::InitializeComponent()
         {
             Motion->OnMontageStarted.AddUObject(this, &ThisClass::OnMontageStarted);
             // The first update after level travel can cross both 30 ms and 180 ms.
-            PrefetchUltimateClip(TEXT("Attack51_Start"));
-            PrefetchUltimateClip(TEXT("Attack51_Weapon"));
+            PrefetchClip(TEXT("Attack51_Start"));
+            PrefetchClip(TEXT("Attack51_Weapon"));
+            // Both directions use the small weapon clip on frame zero. Stream the 15 MB
+            // leap only once a switch is confirmed and the map actually enables it.
+            if (PrepareSwitchEffects())
+            {
+                PrefetchClip(TEXT("Attack31_Weapon"));
+#if !UE_BUILD_SHIPPING
+                if (FParse::Param(FCommandLine::Get(), TEXT("NanamiTrainingPreset")))
+                    PrefetchClip(TEXT("Attack31"));
+#endif
+            }
             // Both pulses can end before an on-demand shader compilation finishes.
             const FString Root = VfxRoot.Path / TEXT("Attack04_Charge/Native");
             Sword04FlashMaterial = LoadObject<UMaterialInterface>(nullptr, *(Root / TEXT("M_Sword04Flash.M_Sword04Flash")));
@@ -321,11 +346,11 @@ void UNanamiLocalVfxComponent::UninitializeComponent()
     Pending.Reset();
     Cues.Reset();
     ++LoadGeneration;
-    for (auto& Load : UltimateLoads)
+    for (auto& Load : ClipLoads)
     {
         if (Load.Value) Load.Value->CancelHandle();
     }
-    UltimateLoads.Reset();
+    ClipLoads.Reset();
     Clips.Reset();
 #if WITH_EDITOR
     PreviewMaterials.Reset();
@@ -375,18 +400,25 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
     Pending.Reset();
     bYellowHoldExitSeen = ActionId != TEXT("YellowHold");
     const bool bUltimate = ActionId == TEXT("Attack51") || ActionId == TEXT("Attack52");
+    const bool bSwitch = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowAxeToSword");
+    if (PrepareSwitchEffects() && (ActionId == TEXT("Attack12") || ActionId == TEXT("Attack22")))
+    {
+        // A red/blue follow-up can first reach the 50-star gate. A cancelled switch
+        // never schedules playback here. A rapid input still has the on-demand path.
+        PrefetchClip(TEXT("Attack31"));
+    }
     const bool bEnteringAxe = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowHold");
     for (int32 I = 0; I < Cues.Num(); ++I)
     {
         if (Cues[I].Action == ActionId)
         {
             Pending.Add(I);
-            if (bUltimate) PrefetchUltimateClip(Cues[I].Clip);
+            if (bUltimate || (bSwitch && PrepareSwitchEffects())) PrefetchClip(Cues[I].Clip);
         }
         else if (bEnteringAxe && Cues[I].Action == TEXT("Attack52") && Cues[I].Clip != TEXT("Attack52_Impact"))
         {
             // The four opening cues land 30–120 ms into Attack52. Leave Impact for the cast.
-            PrefetchUltimateClip(Cues[I].Clip);
+            PrefetchClip(Cues[I].Clip);
         }
     }
     if (!Pending.IsEmpty())
@@ -504,10 +536,10 @@ FString UNanamiLocalVfxComponent::LayerMaterialPath(const FString& Scope, const 
     return FString::Printf(TEXT("%s/%s/Native/%s.%s"), *VfxRoot.Path, *Scope, *Asset, *Asset);
 }
 
-void UNanamiLocalVfxComponent::PrefetchUltimateClip(const FString& ClipName)
+void UNanamiLocalVfxComponent::PrefetchClip(const FString& ClipName)
 {
-    if (UltimateLoads.Contains(ClipName)) return;
-    UltimateLoads.Add(ClipName);
+    if (ClipLoads.Contains(ClipName)) return;
+    ClipLoads.Add(ClipName);
     const FString File = DataPath(ClipName + TEXT(".pgrfx"));
     const TWeakObjectPtr<UNanamiLocalVfxComponent> WeakThis(this);
     Async(EAsyncExecution::ThreadPool, [WeakThis, Generation = LoadGeneration, ClipName, File]()
@@ -528,18 +560,19 @@ void UNanamiLocalVfxComponent::PrefetchUltimateClip(const FString& ClipName)
             const auto* Clip = Self->Clips.Find(ClipName);
             if (!Clip)
             {
-                Self->UltimateLoads.Remove(ClipName);
+                Self->ClipLoads.Remove(ClipName);
                 return;
             }
             TArray<FSoftObjectPath> Paths;
             Paths.Reserve((*Clip)->Layers.Num());
+            const FString Scope = MaterialClip(ClipName);
             for (const FString& Layer : (*Clip)->Layers)
             {
-                Paths.Emplace(Self->LayerMaterialPath(ClipName, TEXT("MI_") + Layer));
+                Paths.Emplace(Self->LayerMaterialPath(Scope, TEXT("MI_") + Layer));
             }
             auto Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
-            if (Handle) Self->UltimateLoads[ClipName] = MoveTemp(Handle);
-            else Self->UltimateLoads.Remove(ClipName);
+            if (Handle) Self->ClipLoads[ClipName] = MoveTemp(Handle);
+            else Self->ClipLoads.Remove(ClipName);
         });
     });
 }
@@ -728,6 +761,13 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         return;
     }
     const bool bHeavyWheel = Cue.Action == TEXT("Attack42") && Cue.Clip == Axe42Fuzi;
+#if !UE_BUILD_SHIPPING
+    static const bool bTraceSwitch = FParse::Param(FCommandLine::Get(), TEXT("PGRAuditSwitch"));
+    const bool bTracing = bTraceSwitch && (Cue.Action == TEXT("YellowSwordToAxe") || Cue.Action == TEXT("YellowAxeToSword"));
+    const double SwitchStart = bTracing ? FPlatformTime::Seconds() : 0.;
+    const bool bReadNeeded = bTracing && !Clips.Contains(Cue.Clip);
+    int32 SwitchFallbacks = 0;
+#endif
     const FClip* Clip = GetClip(bHeavyWheel ? FString(HeavyWheel) : Cue.Clip);
     if (!Clip)
     {
@@ -741,10 +781,9 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     Effect.MontageId = MontageId;
     Effect.Origin = GetOrigin(Cue);
     Effect.Planted.Init(false, Clip->Layers.Num());
-    // Weapon01 shares nine source materials and their sort order with Atk42Fuzi.
     auto* Bloom = GetWorld()->GetSubsystem<UTrainingBloomSubsystem>();
-    const FString SourceClip = Cue.Clip == AxeWeapon ? FString(Axe42Fuzi) : Cue.Clip;
-    const auto* Load = UltimateLoads.Find(Cue.Clip);
+    const FString SourceClip = MaterialClip(Cue.Clip);
+    const auto* Load = ClipLoads.Find(Cue.Clip);
     const bool bReady = Load && *Load && (*Load)->HasLoadCompleted();
     int32 Loaded = 0;
     for (int32 I = 0; I < Clip->Layers.Num(); ++I)
@@ -775,6 +814,9 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
         // Keep the original frame and layer even if streaming is late or a path failed.
         if (!Material && !bFlash)
         {
+#if !UE_BUILD_SHIPPING
+            if (bTracing) ++SwitchFallbacks;
+#endif
             Material = LoadObject<UMaterialInterface>(nullptr, *Path);
         }
         if (!Material)
@@ -841,6 +883,13 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     }
     UE_LOG(LogNanamiLocalVfx, Display, TEXT("PGR_VFX_CUE %s %s t=%.3f anchor=%s pos=%s layers=%d/%d"),
         *Cue.Action.ToString(), *Cue.Clip, Cue.Seconds, *Cue.Anchor, *Effect.Origin.GetLocation().ToCompactString(), Loaded, Clip->Layers.Num());
+#if !UE_BUILD_SHIPPING
+    if (bTracing)
+    {
+        UE_LOG(LogNanamiLocalVfx, Display, TEXT("PGR_SWITCH clip=%s ready=%d geometryReads=%d materialLoads=%d startMs=%.4f"),
+            *Cue.Clip, bReady, bReadNeeded, SwitchFallbacks, 1000. * (FPlatformTime::Seconds() - SwitchStart));
+    }
+#endif
     Active.Add(MoveTemp(Effect));
     if (Cue.bRequiresEnhancedAxe && Loaded > 0)
     {

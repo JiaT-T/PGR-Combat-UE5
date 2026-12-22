@@ -48,5 +48,5 @@ FRDGTextureRef BuildChain(FRDGBuilder& Graph, const FSceneView& View, FRDGTextur
 FScreenPassTexture Filter(FRDGBuilder& Graph, const FSceneView& View, const FPostProcessMaterialInputs& Inputs);
 FScreenPassTexture Display(FRDGBuilder& Graph, const FSceneView& View, const FPostProcessMaterialInputs& Inputs);
 FScreenPassTexture Render(FRDGBuilder& Graph, const FSceneView& View,
-    const FPostProcessMaterialInputs& Inputs, const FFrame& Frame);
+    const FPostProcessMaterialInputs& Inputs, const FFrame& Frame, bool bSendToExb);
 }

@@ -6,6 +6,6 @@ public class TrainingBloom : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
-        PrivateDependencyModuleNames.AddRange(new[] { "ProceduralMeshComponent", "Renderer", "RenderCore", "RHI" });
+        PrivateDependencyModuleNames.AddRange(new[] { "ExbTraining", "ProceduralMeshComponent", "Renderer", "RenderCore", "RHI" });
     }
 }

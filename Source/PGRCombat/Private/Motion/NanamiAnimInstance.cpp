@@ -6,6 +6,21 @@
 #include "Combat/NanamiFormComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
+#include "Engine/World.h"
+#include "Misc/CommandLine.h"
+#include "Misc/PackageName.h"
+#include "Misc/Parse.h"
+
+namespace
+{
+    FSoftObjectPath EquippedMovement(const TCHAR* Name)
+    {
+        return FSoftObjectPath(FString::Printf(
+            TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/Equipped/Locomotion/%s.%s"), Name, Name));
+    }
+}
 
 // 动画实例重建时重新查找所属角色的形态组件。
 void UNanamiAnimInstance::NativeInitializeAnimation()
@@ -17,8 +32,31 @@ void UNanamiAnimInstance::NativeInitializeAnimation()
     ActiveRunStop = nullptr;
     RunStopTime = 0.0f;
     LastDrivenGroundSpeed = 0.0f;
+    bWasRunning = false;
+    bRestPreview = false;
+    RestWait = 0.f;
+    if (GetWorld() && GetWorld()->IsGameWorld() && GetWorld()->GetNetMode() != NM_DedicatedServer)
+    {
+        TArray<FSoftObjectPath> Paths{EquippedMovement(TEXT("SwordStop")), EquippedMovement(TEXT("AxeStop"))};
+#if !UE_BUILD_SHIPPING
+        bRestPreview = FParse::Param(FCommandLine::Get(), TEXT("NanamiRestPreview"));
+        if (bRestPreview)
+        {
+            Paths.Add(EquippedMovement(TEXT("SwordStandChange")));
+            Paths.Add(EquippedMovement(TEXT("SwordStandRest")));
+        }
+#endif
+        Paths.RemoveAll([](const FSoftObjectPath& Path) { return !FPackageName::DoesPackageExist(Path.GetLongPackageName()); });
+        if (!Paths.IsEmpty()) LocomotionLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
+    }
     LastHoldInstanceId = 0;
     LastHoldSection = NAME_None;
+}
+
+void UNanamiAnimInstance::NativeUninitializeAnimation()
+{
+    LocomotionLoad.Reset();
+    Super::NativeUninitializeAnimation();
 }
 
 // 将平面速度、相对移动角和形态写入该帧的并行动画图输入。
@@ -63,11 +101,16 @@ void UNanamiAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
     }
 
     const bool bHasMovementInput = bCanLocomote && !Movement->GetCurrentAcceleration().IsNearlyZero();
-    UpdateRunStop(DeltaSeconds, bCanLocomote, bHasMovementInput);
+    if (bRestPreview)
+    {
+        UpdateRestPreview(DeltaSeconds, bCanLocomote && !bHasMovementInput && !bIsLocomoting && !bShieldAxe);
+        if (bRestPreview) return;
+    }
+    UpdateRunStop(DeltaSeconds, bCanLocomote, bHasMovementInput, Movement ? Movement->GetMaxSpeed() : 0.f);
 }
 
 // 用片段自身的时长采样停步，混出期间保留最后的采样位置。
-void UNanamiAnimInstance::UpdateRunStop(float DeltaSeconds, bool bCanLocomote, bool bHasMovementInput)
+void UNanamiAnimInstance::UpdateRunStop(float DeltaSeconds, bool bCanLocomote, bool bHasMovementInput, float RunSpeed)
 {
     if (!bCanLocomote || bHasMovementInput)
     {
@@ -75,7 +118,13 @@ void UNanamiAnimInstance::UpdateRunStop(float DeltaSeconds, bool bCanLocomote, b
     }
     else if (LastDrivenGroundSpeed >= RunStopMinSpeed)
     {
-        ActiveRunStop = bShieldAxe ? AxeRunStop.Get() : SwordRunStop.Get();
+        // The source has both Run -> Stop and RunStart -> RunStartEnd01.
+        // In training, use the steady clip only after reaching the movement component's running speed.
+        UAnimSequence* Stable = bWasRunning && LocomotionLoad && LocomotionLoad->HasLoadCompleted()
+            ? Cast<UAnimSequence>(EquippedMovement(bShieldAxe ? TEXT("AxeStop") : TEXT("SwordStop")).ResolveObject()) : nullptr;
+        ActiveRunStop = Stable ? Stable : (bShieldAxe ? AxeRunStop.Get() : SwordRunStop.Get());
+        UE_LOG(LogTemp, Verbose, TEXT("PGR_STOP form=%s speed=%.3f runSpeed=%.3f asset=%s"),
+            bShieldAxe ? TEXT("axe") : TEXT("sword"), LastDrivenGroundSpeed, RunSpeed, *GetNameSafe(ActiveRunStop));
         RunStopTime = 0.0f;
         bPlayingRunStop = ActiveRunStop && ActiveRunStop->RateScale > 0.0f && ActiveRunStop->GetPlayLength() > 0.0f;
     }
@@ -86,6 +135,39 @@ void UNanamiAnimInstance::UpdateRunStop(float DeltaSeconds, bool bCanLocomote, b
         bPlayingRunStop = RunStopTime < PlayLength - UE_KINDA_SMALL_NUMBER;
     }
     LastDrivenGroundSpeed = bHasMovementInput ? GroundSpeed : 0.0f;
+    bWasRunning = bHasMovementInput && RunSpeed > 0.f && GroundSpeed >= RunSpeed - KINDA_SMALL_NUMBER;
+}
+
+// Explicit preview only. No retail timeout is known. Reuse the equipped graph's
+// sequence evaluator so movement and combat keep their normal interrupt priority.
+void UNanamiAnimInstance::UpdateRestPreview(float DeltaSeconds, bool bAtRest)
+{
+    if (!bAtRest)
+    {
+        if (RestWait <= 0.f && !bPlayingRunStop && !IsAnyMontagePlaying() && GroundSpeed == 0.f) return;
+        bPlayingRunStop = false;
+        bRestPreview = false;
+        return;
+    }
+    if (!LocomotionLoad || !LocomotionLoad->HasLoadCompleted()) return;
+    auto* Change = Cast<UAnimSequence>(EquippedMovement(TEXT("SwordStandChange")).ResolveObject());
+    auto* Rest = Cast<UAnimSequence>(EquippedMovement(TEXT("SwordStandRest")).ResolveObject());
+    if (!Change || !Rest || Rest->GetPlayLength() <= 0.f)
+    {
+        bRestPreview = false;
+        return;
+    }
+    // Let the 100-frame combat Stand2 complete once before the transition.
+    RestWait += DeltaSeconds;
+    if (RestWait < 100.f / 30.f) return;
+    const float Time = RestWait - 100.f / 30.f;
+    const bool bChanging = Time < Change->GetPlayLength();
+    UAnimSequence* Sequence = bChanging ? Change : Rest;
+    if (ActiveRunStop != Sequence)
+        UE_LOG(LogTemp, Verbose, TEXT("PGR_REST asset=%s"), *GetNameSafe(Sequence));
+    ActiveRunStop = Sequence;
+    bPlayingRunStop = true;
+    RunStopTime = bChanging ? Time : FMath::Fmod(Time - Change->GetPlayLength(), Rest->GetPlayLength());
 }
 
 // 收势从任意攻击帧接入；保持 Montage 时间和胶囊根运动，仅衰减骨架姿势的突变。

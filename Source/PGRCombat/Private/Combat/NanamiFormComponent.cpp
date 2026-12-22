@@ -1,6 +1,7 @@
 #include "Combat/NanamiFormComponent.h"
 
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiActionAudio.h"
 #include "Combat/NanamiOrbComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -66,6 +67,7 @@ FName UNanamiFormComponent::GetCombatFormKey_Implementation() const
 void UNanamiFormComponent::BeginPlay()
 {
     Super::BeginPlay();
+    ActionSounds = NanamiActionAudio::Prepare(*GetOwner());
     Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
     Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
 #if !UE_BUILD_SHIPPING
@@ -98,6 +100,7 @@ void UNanamiFormComponent::EndPlay(const EEndPlayReason::Type Reason)
     {
         Combat->OnActionChanged.RemoveDynamic(this, &ThisClass::OnActionChanged);
     }
+    ActionSounds.Reset();
     Super::EndPlay(Reason);
 }
 
@@ -428,13 +431,14 @@ bool UNanamiFormComponent::HandleCombatInput(ECombatCommand Command, ECombatInpu
 }
 
 // 每次真正的按下只建立一个计时器，收刀期间忽略新的手势。
-void UNanamiFormComponent::PressYellow()
+void UNanamiFormComponent::PressYellow(bool bFromHud)
 {
     if (!Combat || Combat->IsActionLocked() || bYellowPressed || HoldInstanceId != 0)
     {
         return;
     }
     bYellowPressed = true;
+    bYellowFromHud = bFromHud;
     YellowPressedAt = GetWorld()->GetTimeSeconds();
     bHoldThresholdReached = false;
     GetWorld()->GetTimerManager().SetTimer(HoldTimer, this, &ThisClass::OnHoldThreshold, HoldThresholdSeconds, false);
@@ -451,9 +455,9 @@ void UNanamiFormComponent::OnHoldThreshold()
 }
 
 // 阈值前松手发动切形，阈值后松手仅使当前焚冲收刀。
-void UNanamiFormComponent::ReleaseYellow()
+void UNanamiFormComponent::ReleaseYellow(bool bFromHud)
 {
-    if (!bYellowPressed)
+    if (!bYellowPressed || bYellowFromHud != bFromHud)
     {
         return;
     }

@@ -1,4 +1,5 @@
 #include "TrainingBloomPass.h"
+#include "ExbEffectWeights.h"
 
 #include "CommonRenderResources.h"
 #include "GlobalShader.h"
@@ -154,8 +155,8 @@ static bool RasterLayer(FRDGBuilder& Graph, const FSceneView& View, const FTextu
                     : Blend == EBlend::Alpha ? TStaticDepthStencilState<false, CF_DepthNear>::GetRHI()
                     : TStaticDepthStencilState<true, CF_DepthNear>::GetRHI();
                 // XEffect transparent alpha: W' = A*A + (1-A)*W, including self-overdraw.
-                State.BlendState = Blend == EBlend::ReplaceDepth ? TStaticBlendState<CW_RED>::GetRHI()
-                    : TStaticBlendState<CW_RED, BO_Add, BF_SourceAlpha, BF_InverseSourceAlpha>::GetRHI();
+                State.BlendState = Blend == EBlend::ReplaceDepth ? TStaticBlendState<CW_RG>::GetRHI()
+                    : TStaticBlendState<CW_RG, BO_Add, BF_SourceAlpha, BF_InverseSourceAlpha>::GetRHI();
             }
             SetGraphicsPipelineState(Cmd, State, bMask ? 128 : 0);
             Cmd.SetViewport(Rect.Min.X, Rect.Min.Y, 0, Rect.Max.X, Rect.Max.Y, 1);
@@ -176,7 +177,7 @@ static bool RasterLayer(FRDGBuilder& Graph, const FSceneView& View, const FTextu
 }
 
 FScreenPassTexture Render(FRDGBuilder& Graph, const FSceneView& View,
-    const FPostProcessMaterialInputs& Inputs, const FFrame& Frame)
+    const FPostProcessMaterialInputs& Inputs, const FFrame& Frame, bool bSendToExb)
 {
     const auto Scene = Inputs.GetInput(EPostProcessMaterialInput::SceneColor);
     FRDGTextureRef Depth = Inputs.SceneTextures.SceneTextures
@@ -191,7 +192,7 @@ FScreenPassTexture Render(FRDGBuilder& Graph, const FSceneView& View,
     constexpr ETextureCreateFlags Flags = TexCreate_RenderTargetable | TexCreate_ShaderResource;
     FTextures Out;
     Out.Rect = Scene.ViewRect;
-    Out.Weight = Graph.CreateTexture(FRDGTextureDesc::Create2D(Extent, PF_R16F, FClearValueBinding::Black, Flags),
+    Out.Weight = Graph.CreateTexture(FRDGTextureDesc::Create2D(Extent, bSendToExb ? PF_G16R16F : PF_R16F, FClearValueBinding::Black, Flags),
         TEXT("TrainingBloom.Weight"));
     AddClearRenderTargetPass(Graph, Out.Weight, FLinearColor::Black);
 
@@ -252,7 +253,8 @@ FScreenPassTexture Render(FRDGBuilder& Graph, const FSceneView& View,
         UE_LOG(LogTemp, Display, TEXT("PLAYBACK_WEIGHTS %llu %d"), uint64(GFrameCounterRenderThread), Sorted.Num());
     }
 #endif
-    Graph.Blackboard.GetOrCreate<FViewBuffers>().ByView.Add(&View, Out);
+    if (bSendToExb) SubmitExbEffectWeights(Graph, View, Out.Weight, Out.Rect);
+    else Graph.Blackboard.GetOrCreate<FViewBuffers>().ByView.Add(&View, Out);
     return Inputs.ReturnUntouchedSceneColorForPostProcessing(Graph);
 }
 

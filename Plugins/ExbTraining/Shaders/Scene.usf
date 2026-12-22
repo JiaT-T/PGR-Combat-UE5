@@ -4,6 +4,8 @@
 Texture2D SceneZ;
 Texture2D Translucency;
 float4 LayerRect;
+Texture2D EffectWeights;
+float4 EffectRect;
 float3 BodyMin;
 float3 BodyMax;
 int DynamicMask;
@@ -18,8 +20,8 @@ float2 InvSize;
 int2 Origin;
 int Mode;
 
-// Preserve the native static weights. Opaque character and merged translucent
-// weights below are Exb-only estimates, not a per-material Unity alpha buffer.
+// The static scene keeps its own weights. Use the ordered material pass for
+// supported combat layers and the merged translucency estimate for the rest.
 float4 PackPS(float4 Position : SV_Position) : SV_Target0
 {
     int3 pixel = int3(Origin + int2(Position.xy),0);
@@ -86,6 +88,13 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
     // AfterDOF alpha stores background transmittance. Recover only the extra
     // coverage on top of the existing grid and portal. An opaque backdrop
     // makes division unreliable. Dark smoke should attenuate, not emit.
+    float2 effect = 0;
+    if (EffectRect.x > 1)
+    {
+        int2 uvEffect = int2(Position.xy * InvSize * EffectRect.xy + EffectRect.zw);
+        effect = EffectWeights.Load(int3(uvEffect,0)).rg;
+    }
+    float tracedCoverage = saturate(effect.g);
     float fx = 0, coverage = 0;
     if (LayerRect.x>1)
     {
@@ -94,7 +103,10 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
         coverage = saturate(1-layer.a);
         if ((DynamicMask & 2) && transmission > .04)
         {
-            float extra = saturate(1-layer.a/transmission);
+            // Remove the known coverage from the combined transmission before
+            // estimating any residual glow. Overdraw must not brighten a pixel twice.
+            float remainder = transmission * (1 - tracedCoverage);
+            float extra = remainder > .04 ? saturate(1-layer.a/remainder) : 0;
             float3 radiance = max(0,layer.rgb*View.OneOverPreExposure);
             float energy = max(radiance.r,max(radiance.g,radiance.b));
             // Soft achromatic smoke has coverage too. Preserve bright gold edges
@@ -107,6 +119,9 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
             w = fx + (1-extra)*w;
         }
     }
+    w = effect.r + (1 - tracedCoverage) * w;
+    fx = effect.r + (1 - tracedCoverage) * fx;
+    if (Mode == 10) return float4(effect.r, tracedCoverage, 0, 1);
     if (Mode == 8) return float4(body*5,fx,sky ? .2 : 0,1);
     if (Mode == 9) return float4(coverage.xxx,1);
     if (Mode == 5) w = 0;

@@ -115,7 +115,7 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
     {
         const UGameViewportClient* Client = GetWorld()->GetGameViewport();
         const FViewport* Viewport = Client ? Client->Viewport : nullptr;
-        Bloom->SetBattleView(bBattlePost && !FParse::Param(FCommandLine::Get(), TEXT("ExbCamera3")) && Viewport && Viewport->GetDisplayOutputFormat() == EDisplayOutputFormat::SDR_sRGB);
+        Bloom->SetBattleView(bBattlePost && Viewport && Viewport->GetDisplayOutputFormat() == EDisplayOutputFormat::SDR_sRGB);
     }
     if (bBattlePost)
     {

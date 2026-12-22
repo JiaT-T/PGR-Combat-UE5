@@ -1,12 +1,12 @@
 #pragma once
 
 #include "Blueprint/UserWidget.h"
+#include "Components/Button.h"
 #include "TimerManager.h"
 #include "NanamiAbilityWidget.generated.h"
 
 class UImage;
 class UTexture2D;
-class UButton;
 class UBorder;
 class UWidgetAnimation;
 class UCombatComponent;
@@ -17,6 +17,20 @@ enum class ECombatActionEvent : uint8;
 class UNanamiOrbComponent;
 class UTextBlock;
 struct FNanamiOrbState;
+
+// Keep Alt and the gameplay keys on the viewport while Slate captures the pointer.
+// Giving the yellow button keyboard focus flushes held keys and ends a hold on mouse-down.
+UCLASS(Transient, NotBlueprintable)
+class UNanamiYellowOrbButton final : public UButton
+{
+    GENERATED_BODY()
+
+public:
+    explicit UNanamiYellowOrbButton(const FObjectInitializer& Initializer) : Super(Initializer)
+    {
+        InitIsFocusable(false);
+    }
+};
 
 UCLASS(Abstract)
 class PGRCOMBAT_API UNanamiAbilityWidget : public UUserWidget
@@ -33,6 +47,8 @@ protected:
     virtual void NativeConstruct() override;
     // 界面退出时解除控制器和角色的委托。
     virtual void NativeDestruct() override;
+    virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Cull,
+        FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style, bool bEnabled) const override;
     virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 private:
@@ -55,7 +71,9 @@ private:
     UFUNCTION()
     void OnUltimateClicked();
     UFUNCTION()
-    void OnYellowOrbClicked();
+    void OnYellowOrbPressed();
+    UFUNCTION()
+    void OnYellowOrbReleased();
     UPROPERTY(Transient)
     TObjectPtr<UButton> YellowOrbButton;
     // 吃掉灰态按钮区域的按下和双击，避免左键穿透为普攻。
@@ -76,6 +94,12 @@ private:
     void RefreshUltimateIcon();
     void RefreshResources();
     void RefreshVitals();
+    void ConfigureVitals();
+    UPROPERTY(Transient)
+    TObjectPtr<UImage> ShieldAmount;
+    UPROPERTY(Transient)
+    TObjectPtr<UWidget> DodgePanel;
+    bool bUseDodgeArcs = false;
     void RefreshNativeHudEffects(double Now);
     void RefreshOverloadCountdown(double Now);
     int32 LastOverloadValue = 0;

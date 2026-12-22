@@ -6,6 +6,7 @@
 class UAnimSequence;
 class UAnimSequenceBase;
 class UNanamiFormComponent;
+struct FStreamableHandle;
 
 UCLASS()
 class PGRCOMBAT_API UNanamiAnimInstance : public UAnimInstance
@@ -15,6 +16,7 @@ class PGRCOMBAT_API UNanamiAnimInstance : public UAnimInstance
 public:
     // 装备动画蓝图从当前角色绑定形态源。
     void NativeInitializeAnimation() override;
+    void NativeUninitializeAnimation() override;
     // 在游戏线程采样移动与形态，并推进原地停步姿势。
     void NativeUpdateAnimation(float DeltaSeconds) override;
 
@@ -42,7 +44,12 @@ protected:
 
 private:
     // 在移动输入消失时开始停步，并在新输入或战斗接管时退回基础姿态。
-    void UpdateRunStop(float DeltaSeconds, bool bCanLocomote, bool bHasMovementInput);
+    void UpdateRunStop(float DeltaSeconds, bool bCanLocomote, bool bHasMovementInput, float RunSpeed);
+    void UpdateRestPreview(float DeltaSeconds, bool bAtRest);
+    TSharedPtr<FStreamableHandle> LocomotionLoad;
+    bool bWasRunning = false;
+    bool bRestPreview = false;
+    float RestWait = 0.f;
 
     UPROPERTY(EditDefaultsOnly, Category = "Movement|Run Stop")
     TObjectPtr<UAnimSequence> SwordRunStop;

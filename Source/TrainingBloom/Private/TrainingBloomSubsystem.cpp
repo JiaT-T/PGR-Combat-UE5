@@ -81,6 +81,7 @@ public:
         : FWorldSceneViewExtension(Register, World) {}
 
     bool bBattleView = false;
+    bool bExb = false;
     // The source table is frozen before any component registers.
     TMap<FString, TrainingBloom::FLayerSource> Sources;
     TMap<TWeakObjectPtr<UProceduralMeshComponent>, TrainingBloom::FTracked> Tracked;
@@ -144,6 +145,9 @@ public:
         {
             return;
         }
+        // Exb consumes only the material data. Its camera owns the single
+        // bloom chain, tone mapping and colour lookup for the view.
+        if (bExb && (Pass != EPostProcessingPass::BeforeDOF || Frame->Layers.IsEmpty())) return;
         if (Pass == EPostProcessingPass::Tonemap)
         {
             Callbacks.Add(FPostProcessingPassDelegate::CreateStatic(&TrainingBloom::Display));
@@ -156,9 +160,9 @@ public:
         else if (Pass == EPostProcessingPass::BeforeDOF)
         {
             Callbacks.Add(FPostProcessingPassDelegate::CreateLambda(
-                [Snapshot = Frame](FRDGBuilder& Graph, const FSceneView& InView, const FPostProcessMaterialInputs& Inputs)
+                [Snapshot = Frame, bSendToExb = bExb](FRDGBuilder& Graph, const FSceneView& InView, const FPostProcessMaterialInputs& Inputs)
                 {
-                    return TrainingBloom::Render(Graph, InView, Inputs, *Snapshot);
+                    return TrainingBloom::Render(Graph, InView, Inputs, *Snapshot, bSendToExb);
                 }));
         }
     }
@@ -200,11 +204,12 @@ void UTrainingBloomSubsystem::LoadLayers(const FString& Root, const FString& Man
 {
     using namespace TrainingBloom;
     UWorld* World = GetWorld();
-    if (Extension || !World->IsGameWorld() || UWorld::RemovePIEPrefix(World->GetPackage()->GetName())
-        != TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining"))
-    {
-        return;
-    }
+    if (Extension || !World || !World->IsGameWorld()) return;
+    const FString Map = UWorld::RemovePIEPrefix(World->GetPackage()->GetName());
+    const bool bExb = Map == TEXT("/Game/LocalTraining/Scene00001ExbArt/L_NanamiTraining") &&
+        FParse::Param(FCommandLine::Get(), TEXT("ExbCamera3")) &&
+        !FParse::Param(FCommandLine::Get(), TEXT("PGRSkipExbLayerWeights"));
+    if (!bExb && Map != TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining")) return;
 
     TArray<FString> Lines;
     TArray<uint8> Bytes;
@@ -266,6 +271,7 @@ void UTrainingBloomSubsystem::LoadLayers(const FString& Root, const FString& Man
         Reader.Serialize(Data.GetData(), Size);
     }
     Extension = FSceneViewExtensions::NewExtension<FTrainingBloomView>(World);
+    Extension->bExb = bExb;
     Extension->Sources = MoveTemp(Sources);
 }
 
