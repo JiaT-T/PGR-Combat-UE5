@@ -95,6 +95,28 @@ private:
     void RefreshResources();
     void RefreshVitals();
     void ConfigureVitals();
+    // 仅缓存上次结算用于动效，不参与伤害、吸收或必杀资格判断。
+    struct FVitalsFeedback
+    {
+        float Life = 0.f;
+        float MaxLife = 0.f;
+        float Shield = 0.f;
+        float Energy = 0.f;
+        float TrailFrom = 0.f;
+        float ChargeFrom = 0.f;
+        double LifeTime = -1.;
+        double ShieldTime = -1.;
+        double ChargeTime = -1.;
+        bool bReady = false;
+        bool IsLow() const { return MaxLife > 0.f && Life <= MaxLife * .25f; }
+        float TrailAt(double Now) const;
+        float ChargeAt(double Now) const;
+    } Vitals;
+    void AnimateVitals(double Now);
+    void PaintVitalBars(FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style) const;
+    void PaintEnergy(FSlateWindowElementList& Draw, int32 Layer) const;
+    UPROPERTY(Transient)
+    TObjectPtr<UImage> HealthDelta;
     UPROPERTY(Transient)
     TObjectPtr<UImage> ShieldAmount;
     UPROPERTY(Transient)
@@ -122,6 +144,10 @@ private:
     TObjectPtr<UImage> NativeUltimateGlowImage;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> HealthAmount;
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UImage> HealthBackground;
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UImage> VitalsLead;
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> EnergyAmount;
     UPROPERTY(meta = (BindWidgetOptional))

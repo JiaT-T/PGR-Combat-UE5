@@ -194,20 +194,12 @@ void UNanamiAbilityWidget::NativeConstruct()
         Joystick->SetVisibility(ESlateVisibility::Collapsed);
     }
 #endif
-    ConfigureVitals();
     DodgePanel = GetWidgetFromName(TEXT("Dodge"));
     bUseDodgeArcs = DodgePanel && !DodgeRadialAtlas;
     if (bUseDodgeArcs)
     {
         if (DodgeCharge) DodgeCharge->SetVisibility(ESlateVisibility::Collapsed);
         if (UWidget* Rim = GetWidgetFromName(TEXT("DodgeRim"))) Rim->SetVisibility(ESlateVisibility::Collapsed);
-    }
-    if (EnergyAmount && EnergyBackground)
-    {
-        UCanvasPanelSlot* FillSlot = Cast<UCanvasPanelSlot>(EnergyAmount->Slot);
-        const UCanvasPanelSlot* TrackSlot = Cast<UCanvasPanelSlot>(EnergyBackground->Slot);
-        if (FillSlot && TrackSlot)
-            FillSlot->SetSize(FVector2D(TrackSlot->GetSize().X - 4.f, FillSlot->GetSize().Y));
     }
     if (!YellowOrbButton && WidgetTree && YellowOrbIcon)
     {
@@ -263,6 +255,7 @@ void UNanamiAbilityWidget::NativeConstruct()
     {
         ActivePreview = AxePreview;
     }
+    ConfigureVitals();
     SetPreviewArc(RedStockArc, ActivePreview ? ActivePreview->RedStockArc.Get() : nullptr);
     SetPreviewArc(BlueStockArc, ActivePreview ? ActivePreview->BlueStockArc.Get() : nullptr);
     RedOrbIcon->SetRenderOpacity(ActivePreview && ActivePreview->RedStock == 0 ? 0.45f : 1.0f);
@@ -318,7 +311,6 @@ void UNanamiAbilityWidget::NativeDestruct()
 // 解除上一角色的状态源并立即同步新实例，避免重生后继续显示旧库存。
 void UNanamiAbilityWidget::OnPossessedPawnChanged(APawn* OldPawn, APawn* NewPawn)
 {
-    BindUltimateSource(NewPawn ? NewPawn->FindComponentByClass<UCombatComponent>() : nullptr);
     if (UNanamiOrbComponent* Previous = OrbSource.Get())
     {
         Previous->OnOrbStateChanged.RemoveDynamic(this, &ThisClass::RefreshOrbs);
@@ -332,6 +324,7 @@ void UNanamiAbilityWidget::OnPossessedPawnChanged(APawn* OldPawn, APawn* NewPawn
         Previous->OnBlazingEmblemChanged.RemoveAll(this);
     }
     FormSource = NewPawn ? NewPawn->FindComponentByClass<UNanamiFormComponent>() : nullptr;
+    BindUltimateSource(NewPawn ? NewPawn->FindComponentByClass<UCombatComponent>() : nullptr);
     if (UNanamiFormComponent* Form = FormSource.Get())
     {
         Form->OnWeaponFormChanged.AddUniqueDynamic(this, &ThisClass::RefreshForm);
@@ -371,6 +364,7 @@ void UNanamiAbilityWidget::BindUltimateSource(UCombatComponent* Source)
     FormSweepStart = -1.0;
     UltimateGlowStart = -1.0;
     RefreshNativeHudEffects(0.0);
+    Vitals = {};
     UltimateSource = Source;
     RefreshDodgePressCue(0.0, true);
     RefreshDodgePresentation(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, true);
@@ -393,6 +387,7 @@ void UNanamiAbilityWidget::RefreshHudVisibility()
     const bool bShowHud = OrbSource.IsValid() && UltimateCinematicInstance == 0;
     if (bShowHud && GetVisibility() == ESlateVisibility::Collapsed)
     {
+        Vitals = {};
         // 播片期间可能已扣能或切回剑盾，恢复首帧按角色当前状态显示。
         if (const UNanamiFormComponent* Form = FormSource.Get())
         {
@@ -458,6 +453,8 @@ void UNanamiAbilityWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
     Super::NativeTick(MyGeometry, InDeltaTime);
     if (const UWorld* World = GetWorld())
     {
+        if (Vitals.LifeTime >= 0. || Vitals.ShieldTime >= 0. || Vitals.IsLow())
+            AnimateVitals(World->GetTimeSeconds());
         RefreshDodgePresentation(World->GetTimeSeconds(), false);
         RefreshDodgePressCue(World->GetTimeSeconds(), false);
         RefreshNativeHudEffects(World->GetTimeSeconds());
@@ -750,37 +747,76 @@ void UNanamiAbilityWidget::RefreshUltimateIcon()
     }
 }
 
-// The training map intentionally hides this group. Enable only for the optional reference layout.
+// 保留蓝图的画布层级和 DPI 适配。复用同一个实例时不重复创建叠层。
 void UNanamiAbilityWidget::ConfigureVitals()
 {
-    UWidget* Vitals = GetWidgetFromName(TEXT("PlayerVitals"));
-    if (!Vitals || !FParse::Param(FCommandLine::Get(), TEXT("NanamiVitals"))) return;
-    Vitals->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Vitals->SetRenderTransformPivot(FVector2D::ZeroVector);
-    Vitals->SetRenderTransformAngle(5.f);
-    Vitals->SetRenderScale(FVector2D(.68, .68));
-    Vitals->SetRenderTranslation(FVector2D(23., -14.));
+    UWidget* Panel = GetWidgetFromName(TEXT("PlayerVitals"));
+    if (!Panel) return;
+    const bool bShow = !FParse::Param(FCommandLine::Get(), TEXT("NoNanamiVitals")) &&
+        (!ActivePreview || FParse::Param(FCommandLine::Get(), TEXT("NanamiVitals")));
+    Panel->SetVisibility(DisplayWhen(bShow));
+    if (!bShow) return;
+    Panel->SetPixelSnapping(EWidgetPixelSnapping::Disabled);
+    Panel->SetRenderTransformPivot(FVector2D::ZeroVector);
+    Panel->SetRenderTransformAngle(5.f);
+    Panel->SetRenderScale(FVector2D(.65, .65));
+    Panel->SetRenderTranslation(FVector2D(26., -14.));
 
-    if (ShieldAmount || !HealthAmount || !WidgetTree) return;
-    UCanvasPanel* Panel = Cast<UCanvasPanel>(HealthAmount->GetParent());
-    const auto* HealthSlot = Cast<UCanvasPanelSlot>(HealthAmount->Slot);
-    if (Panel && HealthSlot)
+    // 1440 × 648 参考画布，蓝条起点比白条靠左约 20 像素。
+    if (VitalsLead) VitalsLead->SetRenderTranslation(FVector2D(-34., 0.));
+    if (HealthValue) HealthValue->SetRenderTranslation(FVector2D(-21., 1.));
+    if (EnergyAmount && EnergyBackground)
     {
-        ShieldAmount = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("FormShieldAmount"));
-        ShieldAmount->SetBrush(HealthAmount->GetBrush());
-        ShieldAmount->SetColorAndOpacity(ShieldColor);
-        ShieldAmount->SetVisibility(ESlateVisibility::Collapsed);
-        auto* ShieldSlot = Panel->AddChildToCanvas(ShieldAmount);
-        ShieldSlot->SetLayout(HealthSlot->GetLayout());
-        ShieldSlot->SetZOrder(HealthSlot->GetZOrder() + 1);
+        EnergyBackground->SetRenderTranslation(FVector2D(-30., 1.5));
+        EnergyAmount->SetRenderTranslation(EnergyBackground->GetRenderTransform().Translation);
+        auto* FillSlot = Cast<UCanvasPanelSlot>(EnergyAmount->Slot);
+        const auto* TrackSlot = Cast<UCanvasPanelSlot>(EnergyBackground->Slot);
+        if (FillSlot && TrackSlot)
+            FillSlot->SetSize(FVector2D(TrackSlot->GetSize().X - 4.f, FillSlot->GetSize().Y));
+    }
+    if (ShieldAmount || !HealthAmount || !WidgetTree) return;
+    auto* Canvas = Cast<UCanvasPanel>(HealthAmount->GetParent());
+    const auto* HealthSlot = Cast<UCanvasPanelSlot>(HealthAmount->Slot);
+    if (!Canvas || !HealthSlot) return;
+    auto AddLayer = [&](FName Name, int32 Z)
+    {
+        UImage* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), Name);
+        Image->SetBrush(HealthAmount->GetBrush());
+        Image->SetRenderTransformPivot(FVector2D(0.f, .5f));
+        Image->SetVisibility(ESlateVisibility::Collapsed);
+        auto* LayerSlot = Canvas->AddChildToCanvas(Image);
+        LayerSlot->SetLayout(HealthSlot->GetLayout());
+        LayerSlot->SetZOrder(HealthSlot->GetZOrder() + Z);
+        return Image;
+    };
+    HealthDelta = AddLayer(TEXT("HealthDelta"), 1);
+    ShieldAmount = AddLayer(TEXT("FormShieldAmount"), 2);
+
+    // 控件仍负责布局和显隐，仅由 PaintVitalBars 接管绘制，避免硬边贴图从平滑边缘下方露出。
+    if (HealthBackground)
+    {
+        for (UImage* Bar : {VitalsLead.Get(), HealthBackground.Get(), EnergyBackground.Get(), HealthAmount.Get(),
+                           HealthDelta.Get(), ShieldAmount.Get(), EnergyAmount.Get()})
+        {
+            if (!Bar) continue;
+            FSlateBrush Brush = Bar->GetBrush();
+            Brush.DrawAs = ESlateBrushDrawType::NoDrawType;
+            Bar->SetBrush(Brush);
+        }
     }
 }
 
 int32 UNanamiAbilityWidget::NativePaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Cull,
     FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style, bool bEnabled) const
 {
-    const int32 Top = Super::NativePaint(Args, Geometry, Cull, Draw, Layer, Style, bEnabled) + 1;
-    if (ActivePreview || UltimateCinematicInstance != 0 || !OrbSource.IsValid()) return Top;
+    int32 Top = Super::NativePaint(Args, Geometry, Cull, Draw, Layer, Style, bEnabled) + 1;
+    if (UltimateCinematicInstance != 0 || !OrbSource.IsValid()) return Top;
+    PaintVitalBars(Draw, Top, Style);
+    if (ActivePreview) return Top;
+
+    // 充能亮边和扫光必须在条带之上，避免 Slate 合批将它们送到底层。
+    ++Top;
+    PaintEnergy(Draw, Top);
 
     // The numeric count remains uncapped. Each color shows at most three white segments.
     auto DrawStock = [&](const UImage* First, const UImage* Second, int32 Count, bool bTriple)
@@ -859,37 +895,240 @@ int32 UNanamiAbilityWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
     return Top;
 }
 
+// 连续受击或连续回能时从当前显示位置接续，不重复播放上一段。
+float UNanamiAbilityWidget::FVitalsFeedback::TrailAt(double Now) const
+{
+    if (LifeTime < 0. || TrailFrom <= Life) return Life;
+    return FMath::Lerp(TrailFrom, Life, FMath::SmoothStep(.14f, .58f, float(Now - LifeTime)));
+}
+
+float UNanamiAbilityWidget::FVitalsFeedback::ChargeAt(double Now) const
+{
+    if (ChargeTime < 0.) return Energy;
+    return FMath::Lerp(ChargeFrom, Energy, FMath::SmoothStep(0.f, .22f, float(Now - ChargeTime)));
+}
+
 void UNanamiAbilityWidget::RefreshVitals()
 {
+    if (!HealthDelta) return;
     if (ActivePreview)
     {
         if (HealthValue) HealthValue->SetText(ActivePreview->HealthLabel);
         ApplyResourceFill(HealthAmount, 1.f, true);
-        ApplyResourceFill(EnergyAmount, 0.58f, true);
+        ApplyResourceFill(EnergyAmount, .58f, true);
         return;
     }
 
     const UCombatComponent* Combat = UltimateSource.Get();
-    const float MaxLife = Combat ? Combat->GetMaxLife() : 1.f;
-    const float Life = Combat ? Combat->GetCurrentLife() : 0.f;
+    if (!Combat || UltimateCinematicInstance) return;
+    const UNanamiFormComponent* Form = FormSource.Get();
+    const float MaxLife = Combat->GetMaxLife();
+    const float Life = Combat->GetCurrentLife();
+    const float Shield = Form ? Form->GetFormShield() : 0.f;
+    const float Energy = FMath::Clamp(float(Combat->GetUltimateSP()) / FMath::Max(1, Combat->GetUltimateSPCost()), 0.f, 1.f);
+    const bool bReady = Combat->HasUltimateSP();
+    const double Now = GetWorld()->GetTimeSeconds();
+    // 初次绑定、换人、必杀演出恢复时直接对齐快照，避免把初始化当回血。
+    const bool bReset = Vitals.MaxLife != MaxLife || !Combat->GetOwner()->HasActorBegunPlay();
+    if (bReset) Vitals = {};
+    if (bReset || Life != Vitals.Life || Shield != Vitals.Shield)
+    {
+        if (!bReset && Shield != Vitals.Shield)
+        {
+            Vitals.ShieldTime = Form && Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe ? Now : -1.;
+            if (Shield > Vitals.Shield) Vitals.LifeTime = -1.;
+        }
+        if (!bReset && Life != Vitals.Life)
+        {
+            Vitals.TrailFrom = Life < Vitals.Life ? Vitals.TrailAt(Now) : Vitals.Life;
+            Vitals.LifeTime = Now;
+        }
+        if (HealthValue && (bReset || Life != Vitals.Life))
+        {
+            HealthValue->SetText(FText::Format(NSLOCTEXT("NanamiAbilityHUD", "Life", "{0}/{1}"),
+                FText::AsNumber(FMath::CeilToInt(Life), &FNumberFormattingOptions::DefaultNoGrouping()),
+                FText::AsNumber(FMath::CeilToInt(MaxLife), &FNumberFormattingOptions::DefaultNoGrouping())));
+        }
+        Vitals.Life = Life;
+        Vitals.MaxLife = MaxLife;
+        Vitals.Shield = Shield;
+        // 超出最大生命时共用分母。仅盾量变化不能触发扣血残影。
+        const float Capacity = FMath::Max(MaxLife, Life + Shield);
+        const float Width = CastChecked<UCanvasPanelSlot>(HealthAmount->Slot)->GetSize().X;
+        ApplyResourceFill(HealthAmount, Life / Capacity, true);
+        ShieldAmount->SetRenderTranslation(FVector2D(Width * Life / Capacity, 0.));
+        ApplyResourceFill(ShieldAmount, Shield / Capacity, Shield > 0.f);
+        AnimateVitals(Now);
+    }
+    if (bReset || Vitals.Energy != Energy || Vitals.bReady != bReady)
+    {
+        Vitals.ChargeFrom = Vitals.ChargeAt(Now);
+        Vitals.ChargeTime = !bReset && Energy > Vitals.Energy ? Now : -1.;
+        Vitals.Energy = Energy;
+        Vitals.bReady = bReady;
+        ApplyResourceFill(EnergyAmount, Energy, true);
+    }
+}
+
+void UNanamiAbilityWidget::AnimateVitals(double Now)
+{
+    if (!HealthDelta || Vitals.MaxLife <= 0.f) return;
+    const bool bLow = Vitals.IsLow();
+    const float HitAge = Vitals.LifeTime < 0. ? 1.f : float(Now - Vitals.LifeTime);
+    const float ShieldAge = Vitals.ShieldTime < 0. ? 1.f : float(Now - Vitals.ShieldTime);
+    const float ShieldFlash = 1.f - FMath::SmoothStep(0.f, .34f, ShieldAge);
+    ShieldAmount->SetColorAndOpacity(FMath::Lerp(ShieldColor, FLinearColor(.74f, 1.f, 1.f), ShieldFlash));
+
+    const bool bHeal = Vitals.TrailFrom < Vitals.Life;
+    const FLinearColor Accent = bHeal ? FLinearColor(.06f, 1.f, .54f) : FLinearColor(1.f, .09f, .055f);
+    const float Flash = 1.f - FMath::SmoothStep(0.f, .32f, HitAge);
+    const float Pulse = bLow ? .5f + .5f * FMath::Sin(float(Now) * 5.f) : 0.f;
+    const FLinearColor Base = bLow ? FLinearColor(1.f, .12f + Pulse * .26f, .1f + Pulse * .16f) : FLinearColor::White;
+    HealthAmount->SetColorAndOpacity(FMath::Lerp(Base, Accent, Flash * .35f));
     if (HealthValue)
     {
-        HealthValue->SetText(FText::Format(NSLOCTEXT("NanamiAbilityHUD", "Life", "{0}/{1}"),
-            FText::AsNumber(FMath::CeilToInt(Life), &FNumberFormattingOptions::DefaultNoGrouping()),
-            FText::AsNumber(FMath::CeilToInt(MaxLife), &FNumberFormattingOptions::DefaultNoGrouping())));
+        const FLinearColor Label = FMath::Lerp(Base, ShieldColor, ShieldFlash * .85f);
+        HealthValue->SetColorAndOpacity(FSlateColor(FMath::Lerp(Label, Accent, Flash)));
     }
-    const float Shield = FormSource.IsValid() ? FormSource->GetFormShield() : 0.f;
-    const float Capacity = FMath::Max(1.f, FMath::Max(MaxLife, Life + Shield));
-    const float HealthFraction = FMath::Clamp(Life / Capacity, 0.f, 1.f);
-    ApplyResourceFill(HealthAmount, HealthFraction, true);
-    if (ShieldAmount)
+
+    // 伤害残影短暂停留再回落，治疗只高亮新增的血量。
+    const float End = bHeal ? Vitals.Life : Vitals.TrailAt(Now);
+    const float Start = bHeal ? Vitals.TrailFrom : Vitals.Life;
+    const float Alpha = 1.f - FMath::SmoothStep(.14f, bHeal ? .43f : .58f, HitAge);
+    const bool bVisible = End > Start && Alpha > 0.f;
+    HealthDelta->SetVisibility(DisplayWhen(bVisible));
+    if (bVisible)
     {
-        const auto* SlotInfo = CastChecked<UCanvasPanelSlot>(ShieldAmount->Slot);
-        ShieldAmount->SetRenderTranslation(FVector2D(SlotInfo->GetSize().X * HealthFraction, 0.0));
-        ApplyResourceFill(ShieldAmount, Shield / Capacity, Shield > 0.f);
+        const float Capacity = FMath::Max(Vitals.MaxLife, Vitals.Life + Vitals.Shield);
+        const float Width = CastChecked<UCanvasPanelSlot>(HealthDelta->Slot)->GetSize().X;
+        HealthDelta->SetRenderTranslation(FVector2D(Width * Start / Capacity, 0.));
+        HealthDelta->SetRenderScale(FVector2D((End - Start) / Capacity, 1.));
+        HealthDelta->SetColorAndOpacity(Accent.CopyWithNewOpacity(Alpha));
     }
-    const float EnergyFraction = Combat ? static_cast<float>(Combat->GetUltimateSP()) / FMath::Max(1, Combat->GetUltimateSPCost()) : 0.f;
-    ApplyResourceFill(EnergyAmount, FMath::Clamp(EnergyFraction, 0.f, 1.f), true);
+    if (HitAge >= .58f) Vitals.LifeTime = -1.;
+    if (ShieldAge >= .34f) Vitals.ShieldTime = -1.;
+}
+
+// 普通贴图旋转后，Slate 仍会硬裁切四个外沿。在矩形四周增加一圈过渡，
+// 用顶点透明度补足边缘覆盖率。宽度随屏幕像素换算，避免缩放与残影收缩改变边缘软硬度。
+void UNanamiAbilityWidget::PaintVitalBars(FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style) const
+{
+    if (!HealthBackground || !ShieldAmount) return;
+
+    // 血量与盾或受伤残影相接时，底层多覆盖一段过渡宽度，避免两次半透明混合露出底槽。
+    constexpr float Feather = 1.3f; // 屏幕像素
+    const UImage* Next = ShieldAmount->IsVisible() ? ShieldAmount.Get() :
+        (HealthDelta->IsVisible() && Vitals.TrailFrom > Vitals.Life ? HealthDelta.Get() : nullptr);
+
+    // 0..3 是顺时针内框，4..7 是透明外框。
+    static const TArray<SlateIndex> Triangles = {
+        0, 1, 2, 0, 2, 3,
+        4, 5, 1, 4, 1, 0,    5, 6, 2, 5, 2, 1,
+        6, 7, 3, 6, 3, 2,    7, 4, 0, 7, 0, 3
+    };
+    TArray<FSlateVertex> Vertices;
+    Vertices.Reserve(8);
+    for (const UImage* Image : {VitalsLead.Get(), HealthBackground.Get(), EnergyBackground.Get(),
+                                HealthAmount.Get(), HealthDelta.Get(), ShieldAmount.Get(), EnergyAmount.Get()})
+    {
+        if (!Image || !Image->IsVisible()) continue;
+        const FGeometry& G = Image->GetPaintSpaceGeometry();
+        const FVector2f Size(G.GetLocalSize());
+        const FSlateRenderTransform& Transform = G.GetAccumulatedRenderTransform();
+        const float Width = TransformVector(Transform, FVector2f(Size.X, 0.f)).Size();
+        // 原生命贴图有上下留白，能量底槽自带硬边。条带取纹理中线，外沿交给覆盖率处理。
+        const bool bLife = Image == HealthAmount || Image == HealthDelta || Image == ShieldAmount;
+        const float Fill = bLife ? .42f : (Image == EnergyBackground ? .82f : 1.f);
+        const float Height = TransformVector(Transform, FVector2f(0.f, Size.Y * Fill)).Size();
+        if (Width <= 0.f || Height <= 0.f) continue;
+
+        FSlateBrush Brush = Image->GetBrush();
+        Brush.DrawAs = ESlateBrushDrawType::Image;
+        const FSlateResourceHandle& Texture = Brush.GetRenderingResource(Size, G.GetAccumulatedLayoutTransform().GetScale());
+        const FBox2f Region = Brush.GetUVRegion();
+        const FBox2f UV = Region.bIsValid ? Region : FBox2f(FVector2f::ZeroVector, FVector2f::One());
+        FLinearColor Tint = Style.GetColorAndOpacityTint() * Image->GetColorAndOpacity() * Brush.GetTint(Style);
+        Tint.A *= FMath::Min(1.f, Width / Feather) * Image->GetRenderOpacity();
+        const FVector2f Edge(.5f * Feather / Width, .5f * Feather / Height);
+        float Overlap = 0.f;
+        if (Image == HealthAmount && Next)
+        {
+            const FGeometry& Adjacent = Next->GetPaintSpaceGeometry();
+            const float Length = TransformVector(Adjacent.GetAccumulatedRenderTransform(),
+                FVector2f(Adjacent.GetLocalSize().X, 0.f)).Size();
+            Overlap = FMath::Min(Feather, Length) * Next->GetColorAndOpacity().A / Width;
+        }
+
+        Vertices.Reset();
+        for (bool bOuter : {false, true})
+        {
+            const FVector2f Inset = bOuter ? -Edge : Edge.ComponentMin(FVector2f(.5f, .5f));
+            const FColor Color = Tint.CopyWithNewOpacity(bOuter ? 0.f : Tint.A).ToFColorSRGB();
+            const FVector2f Far = FVector2f(1.f + Overlap, 1.f) - Inset;
+            for (FVector2f P : {Inset, FVector2f(Far.X, Inset.Y), Far, FVector2f(Inset.X, Far.Y)})
+            {
+                FVector2f TexCoord = UV.Min + UV.GetSize() * P.ClampAxes(0.f, 1.f);
+                if (Image != VitalsLead) TexCoord.Y = .5f;
+                P.Y = .5f + (P.Y - .5f) * Fill;
+                Vertices.Add(FSlateVertex::Make<ESlateVertexRounding::Disabled>(Transform, P * Size, TexCoord, Color));
+            }
+        }
+        FSlateDrawElement::MakeCustomVerts(Draw, Layer, Texture, Vertices, Triangles, nullptr, 0, 0);
+    }
+}
+
+// 以蓝条底图的局部坐标画斜纹和充能亮边，跟随画布旋转和视口缩放。
+void UNanamiAbilityWidget::PaintEnergy(FSlateWindowElementList& Draw, int32 Layer) const
+{
+    if (!EnergyBackground || !EnergyAmount || Vitals.Energy <= 0.f) return;
+    const auto* FillSlot = Cast<UCanvasPanelSlot>(EnergyAmount->Slot);
+    if (!FillSlot) return;
+    const FPaintGeometry Track = EnergyBackground->GetPaintSpaceGeometry().ToPaintGeometry();
+    const float Width = FillSlot->GetSize().X;
+    const float End = Width * Vitals.Energy;
+    const float Mid = FillSlot->GetSize().Y * .5f;
+    const double Now = GetWorld()->GetTimeSeconds();
+
+    // 亮纹只在已获得的能量范围内移动，填充本身和必杀按钮同时结算。
+    auto Shine = [&](float X, float Radius, float Thickness, FLinearColor Color)
+    {
+        const float Left = FMath::Max(X - Radius, 0.f);
+        const float Right = FMath::Min(X + Radius, End);
+        if (Right <= Left) return;
+        Color.A *= FMath::Clamp((Right - Left) / Radius, 0.f, 1.f);
+        const FLinearColor Clear = Color.CopyWithNewOpacity(0.f);
+        const float Center = FMath::Clamp(X, Left, Right);
+        FSlateDrawElement::MakeLines(Draw, Layer, Track,
+            TArray<FVector2f>{{Left, Mid + 1.6f}, {Center, Mid}, {Right, Mid - 1.6f}},
+            TArray<FLinearColor>{Clear, Color, Clear}, ESlateDrawEffect::None, FLinearColor::White, true, Thickness);
+    };
+
+    // 与按钮共用就绪起点，进入满能量时总能看完整的一道扫光。
+    const double ReadyAge = UltimateGlowStart < 0. ? 0. : FMath::Max(Now - UltimateGlowStart, 0.);
+    const float Phase = float(FMath::Fmod(ReadyAge, 1.6) / 1.6);
+    const float Breath = Vitals.bReady ? .5f - .5f * FMath::Cos(Phase * 2.f * PI) : 0.f;
+    for (float X = 28.f; X < End + 40.f; X += 82.f)
+    {
+        Shine(X, 53.f, 4.f, FLinearColor(.015f, .45f, 1.f, .55f + .34f * Breath));
+    }
+    if (Vitals.bReady)
+    {
+        const float Flash = 1.f - FMath::SmoothStep(.04f, .4f, float(ReadyAge));
+        FSlateDrawElement::MakeLines(Draw, Layer, Track,
+            TArray<FVector2f>{{0.f, Mid}, {End, Mid}}, ESlateDrawEffect::None,
+            FLinearColor(.08f + Flash * .65f, .72f + Flash * .25f, 1.f, .28f + Breath * .24f + Flash * .42f), true, 6.f);
+        const float X = FMath::Lerp(-72.f, Width + 72.f, Phase);
+        Shine(X, 72.f, 9.f, FLinearColor(.02f, .6f, 1.f, .36f));
+        Shine(X, 48.f, 3.f, FLinearColor(.62f, .97f, 1.f, .95f));
+    }
+    if (Vitals.ChargeTime >= 0. && Now - Vitals.ChargeTime < .38)
+    {
+        const float Alpha = 1.f - FMath::SmoothStep(.15f, .38f, float(Now - Vitals.ChargeTime));
+        Shine(Width * Vitals.ChargeAt(Now), 38.f, 6.f, FLinearColor(.68f, 1.f, 1.f, Alpha));
+    }
+    FSlateDrawElement::MakeLines(Draw, Layer, Track,
+        TArray<FVector2f>{{End - 1.f, 0.f}, {End - 1.f, 2.f * Mid}},
+        ESlateDrawEffect::None, FLinearColor(.58f, .96f, 1.f, .74f + .26f * Breath), true, 1.8f);
 }
 
 void UNanamiAbilityWidget::RefreshResources()

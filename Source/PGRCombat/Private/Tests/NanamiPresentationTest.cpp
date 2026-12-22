@@ -13,6 +13,7 @@
 #include "Combat/NanamiOrbComponent.h"
 #include "Components/AudioComponent.h"
 #include "Components/Button.h"
+#include "Components/TextBlock.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -350,19 +351,140 @@ namespace NanamiPresentation
             Wait(.04);
             Do([this]() { YellowInput(false); });
         }
+        void FindHud()
+        {
+            TArray<UUserWidget*> Widgets;
+            UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, Widgets, UNanamiAbilityWidget::StaticClass(), false);
+            Hud = Widgets.Num() == 1 ? Cast<UNanamiAbilityWidget>(Widgets[0]) : nullptr;
+            Check(Hud != nullptr, TEXT("One player HUD"));
+        }
+
+        // Read the live widget tree after the combat delegates have fired.
+        void CheckBars(int32 SP, float Life, float Shield, bool bDelta)
+        {
+            const auto* Panel = Hud->GetWidgetFromName(TEXT("PlayerVitals"));
+            Check(Panel && Panel->GetVisibility() == ESlateVisibility::HitTestInvisible, TEXT("Vitals pass pointer through"));
+            auto Fill = [this](FName Name, float Expected)
+            {
+                const UWidget* Image = Hud->GetWidgetFromName(Name);
+                Check(Image && Image->IsVisible() == (Expected > 0.f) &&
+                    (Expected == 0.f || FMath::IsNearlyEqual(float(Image->GetRenderTransform().Scale.X), Expected, .001f)), *Name.ToString());
+            };
+            const float Capacity = FMath::Max(1.f, Life + Shield);
+            const int32 Cost = Combat->GetUltimateSPCost();
+            Check(FMath::IsNearlyEqual(Combat->GetCurrentLife() / Combat->GetMaxLife(), Life, .001f) &&
+                FMath::IsNearlyEqual(Form->GetFormShield() / Combat->GetMaxLife(), Shield, .001f) &&
+                Combat->GetUltimateSP() == SP, TEXT("Settled life, shield and SP"));
+            Fill(TEXT("HealthAmount"), Life / Capacity);
+            Fill(TEXT("FormShieldAmount"), Shield / Capacity);
+            Fill(TEXT("EnergyAmount"), float(SP) / Cost);
+            const auto* Delta = Hud->GetWidgetFromName(TEXT("HealthDelta"));
+            const auto* Button = Hud->GetWidgetFromName(TEXT("UltimateButton"));
+            const auto* Label = Cast<UTextBlock>(Hud->GetWidgetFromName(TEXT("HealthValue")));
+            Check(Delta && Delta->IsVisible() == bDelta, TEXT("Health feedback"));
+            Check(Button && Button->IsVisible() == (SP >= Cost) && Button->GetIsEnabled() == (SP >= Cost), TEXT("SP and button agree"));
+            Check(Label && Label->GetText().ToString() == FString::Printf(TEXT("%d/%d"),
+                FMath::CeilToInt(Combat->GetCurrentLife()), FMath::CeilToInt(Combat->GetMaxLife())), TEXT("Live HP digits"));
+        }
+        void Vitals()
+        {
+            Do([this]() { FindHud(); });
+            Do([this]() { CheckBars(0, 1, 0, false); });
+            Shot(TEXT("spawn"));
+            Tap(EKeys::One, TEXT("Attack11"));
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() { CheckBars(12, 1, 0, false); });
+            Tap(EKeys::Two, TEXT("Attack22"));
+            Do([this]() { CheckBars(24, 1, 0, false); });
+            Idle();
+            Shot(TEXT("orbs"));
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { CheckBars(39, 1, .30f, false); });
+            Shot(TEXT("guard"));
+            if (!bCaptureFrames && !Proof.IsEmpty())
+            {
+                Do([this]() { Key(EKeys::Equals, true); Key(EKeys::Equals, false); });
+                Wait(.18);
+                Shot(TEXT("panel"));
+                Do([this]() { Key(EKeys::Equals, true); Key(EKeys::Equals, false); });
+            }
+            Wait(.45);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .16f, nullptr, nullptr, nullptr);
+                CheckBars(39, 1, .14f, false);
+            });
+            Shot(TEXT("absorbed"));
+            Wait(.53);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .46f, nullptr, nullptr, nullptr);
+                CheckBars(39, .68f, 0, true);
+            });
+            Shot(TEXT("broken"));
+            Wait(.19);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .48f, nullptr, nullptr, nullptr);
+                CheckBars(39, .20f, 0, true);
+                Check(Hud->GetWidgetFromName(TEXT("HealthDelta"))->GetRenderTransform().Scale.X > .48f, TEXT("Consecutive damage keeps tail"));
+            });
+            Shot(TEXT("damage"));
+            Wait(.32);
+            Shot(TEXT("trail"));
+            Wait(.43);
+            Do([this]() { CheckBars(39, .20f, 0, false); });
+            Shot(TEXT("low"));
+            Wait(.65);
+            Do([this]() {
+                Combat->RestoreLife(Combat->GetMaxLife() * .54f);
+                CheckBars(39, .74f, 0, true);
+            });
+            Shot(TEXT("heal"));
+            Wait(.65);
+            Do([this]() {
+                Combat->SetUltimateSP(Combat->GetUltimateSPCost() - 1);
+                CheckBars(79, .74f, 0, false);
+            });
+            Wait(.45);
+            Shot(TEXT("threshold"));
+            Do([this]() {
+                Combat->AddUltimateSP(1);
+                CheckBars(80, .74f, 0, false);
+            });
+            Wait(.84);
+            Shot(TEXT("ready"));
+            Wait(.56);
+            Tap(EKeys::R, TEXT("Attack52"));
+            Do([this]() {
+                Check(!Hud->IsVisible() && !Combat->GetUltimateSP(), TEXT("SP spent at cinematic start"));
+                Combat->RestoreLife(Combat->GetMaxLife());
+            });
+            Frame(.6f, TEXT("hidden"));
+            Do([this]() { Motion->StopAction(); });
+            Idle();
+            Wait(.2);
+            Do([this]() { Check(Hud->IsVisible(), TEXT("HUD restored")); CheckBars(0, 1, 0, false); });
+            Shot(TEXT("restored"));
+            Wait(.64);
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife(), nullptr, nullptr, nullptr);
+                CheckBars(0, 0, 0, true);
+                Combat->RestoreLife(Combat->GetMaxLife() * 2.f);
+                CheckBars(0, 1, 0, true);
+            });
+            Wait(.65);
+            Do([this]() { CheckBars(0, 1, 0, false); });
+        }
         void HudInput()
         {
             Do([this]() {
                 if (bUseSlate) Key(EKeys::LeftAlt, true);
-                TArray<UUserWidget*> Widgets;
-                UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, Widgets, UNanamiAbilityWidget::StaticClass(), false);
-                if (Widgets.Num() == 1) Hud = Cast<UNanamiAbilityWidget>(Widgets[0]);
+                FindHud();
                 Yellow = Hud ? Cast<UButton>(Hud->GetWidgetFromName(TEXT("RuntimeYellowOrbButton"))) : nullptr;
                 Check(Yellow && Yellow->OnPressed.IsBound() && Yellow->OnReleased.IsBound(), TEXT("Yellow button bound"));
             });
             Do([this]() {
                 const auto* Vitals = Hud->GetWidgetFromName(TEXT("PlayerVitals"));
-                Check(Vitals && Vitals->IsVisible() == FParse::Param(FCommandLine::Get(), TEXT("NanamiVitals")), TEXT("Vitals opt-in"));
+                Check(Vitals && Vitals->IsVisible() == !FParse::Param(FCommandLine::Get(), TEXT("NoNanamiVitals")), TEXT("Vitals default and opt-out"));
                 Check(Hud->GetWidgetFromName(TEXT("YellowOrbAlternate"))->GetRenderOpacity() < .6f && !Form->CanStartYellowHold(), TEXT("Yellow low"));
             });
             Shot(TEXT("zero"));
@@ -399,7 +521,7 @@ namespace NanamiPresentation
             Wait(.15);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .15f, nullptr, nullptr, nullptr);
-                if (FParse::Param(FCommandLine::Get(), TEXT("NanamiVitals")))
+                if (!FParse::Param(FCommandLine::Get(), TEXT("NoNanamiVitals")))
                 {
                     const auto* Shield = Hud->GetWidgetFromName(TEXT("FormShieldAmount"));
                     Check(Shield && Shield->IsVisible() && FMath::IsNearlyEqual(Shield->GetRenderTransform().Scale.X, .15 / 1.15, .001),
@@ -636,6 +758,7 @@ NANAMI_SHOW_CASE(Rest)
 NANAMI_SHOW_CASE(RestAttack)
 NANAMI_SHOW_CASE(Stand)
 NANAMI_SHOW_CASE(Switch)
+NANAMI_SHOW_CASE(Vitals)
 NANAMI_SHOW_CASE(HudInput)
 NANAMI_SHOW_CASE(Pointer)
 NANAMI_SHOW_CASE(Sound)

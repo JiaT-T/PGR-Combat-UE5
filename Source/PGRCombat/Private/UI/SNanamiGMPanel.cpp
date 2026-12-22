@@ -88,7 +88,11 @@ void SNanamiGMPanel::Construct(const FArguments& Args)
     Add(SNew(SHorizontalBox)
         + SHorizontalBox::Slot().FillWidth(1)[Heading(TEXT("生命值"))]
         + SHorizontalBox::Slot().AutoWidth()[Label(TAttribute<FText>::CreateLambda([this]() {
-            return Combat.IsValid() ? FText::FromString(FString::Printf(TEXT("%.0f / %.0f"), Combat->GetCurrentLife(), Combat->GetMaxLife())) : FText::GetEmpty();
+            if (!Combat.IsValid()) return FText::GetEmpty();
+            return FText::FromString(FString::Printf(TEXT("%d / %d    护盾 %d    SP %d / %d"),
+                FMath::CeilToInt(Combat->GetCurrentLife()), FMath::CeilToInt(Combat->GetMaxLife()),
+                Form.IsValid() ? FMath::CeilToInt(Form->GetFormShield()) : 0,
+                Combat->GetUltimateSP(), Combat->GetUltimateSPCost()));
         }), 12, FLinearColor::White, true)], 8);
     Add(SNew(SHorizontalBox)
         + SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center).Padding(0,0,5,0)
@@ -228,10 +232,15 @@ FReply SNanamiGMPanel::ChangeHealth(bool bHeal)
     if (NanamiTrainingGM::IsAllowed(Target) && Combat.IsValid() && Combat->GetOwner() == Target)
     {
         const float Before = Combat->GetCurrentLife();
+        const float ShieldBefore = Form.IsValid() ? Form->GetFormShield() : 0.f;
         if (bHeal) Combat->RestoreLife(DamageAmount);
         else Target->TakeDamage(DamageAmount, FDamageEvent(), nullptr, nullptr);
         const float After = Combat->GetCurrentLife();
-        Report(Before != After, FString::Printf(TEXT("生命值  %.0f → %.0f"), Before, After));
+        const float ShieldAfter = Form.IsValid() ? Form->GetFormShield() : 0.f;
+        Report(Before != After || ShieldBefore != ShieldAfter,
+            FString::Printf(TEXT("生命值 %d → %d    护盾 %d → %d"),
+                FMath::CeilToInt(Before), FMath::CeilToInt(After),
+                FMath::CeilToInt(ShieldBefore), FMath::CeilToInt(ShieldAfter)));
     }
     return FReply::Handled();
 }
