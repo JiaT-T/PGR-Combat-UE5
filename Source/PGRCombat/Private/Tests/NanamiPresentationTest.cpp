@@ -11,6 +11,7 @@
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
 #include "Combat/NanamiOrbComponent.h"
+#include "Components/AudioComponent.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -27,6 +28,7 @@
 #include "Misc/Parse.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Motion/NanamiAnimInstance.h"
+#include "Sound/SoundBase.h"
 #include "Tests/AutomationCommon.h"
 #include "UI/NanamiAbilityWidget.h"
 #include "UnrealClient.h"
@@ -494,6 +496,41 @@ namespace NanamiPresentation
         void UltimatePost() { PlayUltimates(false); }
         void UltimateInterrupt() { PlayUltimates(true); }
 
+        void PlayAxeImpact(bool bInterrupt)
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { Key(EKeys::J, true); });
+            Steps.Add([this]() { return Action() == TEXT("Attack42"); });
+            Do([this]() { Key(EKeys::J, false); });
+            Steps.Add([this, bInterrupt, bStopped = false, Seen = TSet<uint64>()]() mutable {
+                const float Position = Motion->GetActionMontagePosition();
+                TInlineComponentArray<UAudioComponent*> Components(Pawn);
+                for (UAudioComponent* Audio : Components)
+                {
+                    if (!Audio->IsPlaying() || !Audio->GetSound() ||
+                        Audio->GetSound()->GetFName() != TEXT("Cue15024026_Wave60")) continue;
+                    const uint64 Id = Audio->GetAudioComponentID();
+                    if (Seen.Contains(Id)) continue;
+                    Seen.Add(Id);
+                    Check(!bInterrupt && Action() == TEXT("Attack42") && Position >= 1.30f &&
+                        Position < 1.50f, TEXT("Ground impact at Attack42 landing"));
+                }
+                if (bInterrupt && !bStopped && Position >= 1.f)
+                {
+                    Motion->StopAction();
+                    bStopped = true;
+                }
+                if (!Action().IsNone() || Age() < 2.) return false;
+                Check(bInterrupt ? bStopped && Seen.IsEmpty() : Seen.Num() == 1,
+                    TEXT("One ground impact unless cancelled before landing"));
+                return true;
+            });
+        }
+        void AxeImpact() { PlayAxeImpact(false); }
+        void AxeImpactCancel() { PlayAxeImpact(true); }
+
         void StartMix()
         {
             Do([this]() {
@@ -604,6 +641,8 @@ NANAMI_SHOW_CASE(Pointer)
 NANAMI_SHOW_CASE(Sound)
 NANAMI_SHOW_CASE(Chain)
 NANAMI_SHOW_CASE(Rotation)
+NANAMI_SHOW_CASE(AxeImpact)
+NANAMI_SHOW_CASE(AxeImpactCancel)
 NANAMI_SHOW_CASE(UltimatePost)
 NANAMI_SHOW_CASE(UltimateInterrupt)
 #undef NANAMI_SHOW_CASE

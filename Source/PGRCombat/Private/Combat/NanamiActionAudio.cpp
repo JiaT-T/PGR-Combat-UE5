@@ -131,6 +131,8 @@ namespace
         {TEXT("DodgeBack"), TEXT("AM_AxeDodgeBack"), 130844, 0.f, TEXT("Move2:ProjectileSpawn:f0"), 15024037, 2},
         // 130846 Key[3] requests Atk42Fuzi on WeaponCase3. Attack64 requests the same effect at frame zero.
         {TEXT("Attack42"), TEXT("AM_EquippedAttack42"), 130846, 4.f/20.f, TEXT("SkillEffect:f4"), 15024025, 61},
+        // The regular Attack42 ground break (13084605, !1508290) sounds on spawn, even on a miss.
+        {TEXT("Attack42"), TEXT("AM_EquippedAttack42"), 130846, 26.f/20.f, TEXT("ProjectileSpawn:f26"), 15024026, 60},
         {TEXT("Attack51"), TEXT("AM_EquippedAttack51"), 130837, 0.f, TEXT("OnSkill"), 254071, 70, TEXT("/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_01.SW_v_QiShiMX_053_01")},
         {TEXT("Attack51"), TEXT("AM_EquippedAttack51"), 130837, 0.f, TEXT("SkillEffect:f0"), 15024041, 64},
         {TEXT("Attack52"), TEXT("AM_EquippedAttack52"), 130836, 0.f, TEXT("OnSkill"), 254072, 71, TEXT("/Game/Characters/Nanami/Startrail/Audio/Voice/ZH/SW_v_QiShiMX_053_02.SW_v_QiShiMX_053_02")},
@@ -185,6 +187,8 @@ namespace
         if (!Route.Voice && Route.SourceSkill >= 130853 && Route.SourceSkill <= 130856) Volume = .38f;
         if (!Route.Voice && Route.SourceSkill == 130804) Volume = .62f;
         if (!Route.Voice && (Route.SourceSkill == 130811 || Route.SourceSkill == 130807)) Volume = .57f;
+        // The impact overlaps the wheel tail and the voice on both heavy-attack routes.
+        if (Route.Cue == 15024026) Volume = .5f;
         UAudioComponent* Playing = Wave && Wave->IsOneShot() ? UGameplayStatics::SpawnSoundAttached(
             Wave, Character.GetMesh(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
             EAttachLocation::KeepRelativeOffset, true, Volume) : nullptr;
