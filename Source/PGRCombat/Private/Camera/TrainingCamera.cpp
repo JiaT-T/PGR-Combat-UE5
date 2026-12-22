@@ -82,8 +82,8 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
 {
     Super::GetCameraView(DeltaTime, OutResult);
 
-    if (GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
-        && !FParse::Param(FCommandLine::Get(), TEXT("PGRUseAutoTrainingExposure")))
+    const bool bTrainingMap = GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive);
+    if (bTrainingMap && !FParse::Param(FCommandLine::Get(), TEXT("PGRUseAutoTrainingExposure")))
     {
         static const float TrainingExposureBias = []()
         {
@@ -108,9 +108,9 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
     const USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
     const UCombatComponent* Combat = Character ? Character->FindComponentByClass<UCombatComponent>() : nullptr;
     const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
-    const bool bBattlePost = GetWorld() && GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"), ESearchCase::CaseSensitive)
-        && !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableTrainingBattlePost"))
-        && Action != FName(TEXT("Attack51")) && Action != FName(TEXT("Attack52"));
+    // Keep the same base grade through the cast and recovery. The montage outlives
+    // its camera track, and the ultimate's timed screen effects are applied separately.
+    const bool bBattlePost = bTrainingMap && !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableTrainingBattlePost"));
     if (auto* Bloom = GetWorld() ? GetWorld()->GetSubsystem<UTrainingBloomSubsystem>() : nullptr)
     {
         const UGameViewportClient* Client = GetWorld()->GetGameViewport();

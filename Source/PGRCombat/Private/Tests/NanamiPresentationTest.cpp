@@ -6,6 +6,7 @@
 #include "Animation/BlendSpace.h"
 #include "Audio.h"
 #include "AudioDevice.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
@@ -54,6 +55,7 @@ namespace NanamiPresentation
         bool Failed = false;
         double PreviousFrame = 0.;
         bool bMeasureSwitch = false;
+        TFunction<void()> CheckView;
         double Now() const { return World->GetTimeSeconds(); }
         double Age() const { return Now() - At; }
         FName Action() const { return Combat->GetActiveActionId(); }
@@ -115,6 +117,7 @@ namespace NanamiPresentation
         bool Tick()
         {
             if (Failed || !Steps.IsValidIndex(Index)) return true;
+            if (CheckView) CheckView();
             if (bCaptureFrames)
             {
                 const FString Name = FString::Printf(TEXT("frame%05d.png"), FrameNumber++);
@@ -439,6 +442,58 @@ namespace NanamiPresentation
             Wait(.25);
         }
 
+        void PlayUltimates(bool bInterrupt)
+        {
+            // Compare the actual camera cache to the pre-cast view. Screen effects on
+            // the HUD's post-process volumes are independent of this base grade.
+            Do([this]() {
+                const APlayerCameraManager* Camera = PC->PlayerCameraManager;
+                if (!Camera) { Check(false, TEXT("Training camera")); return; }
+                const FMinimalViewInfo& View = Camera->GetCameraCacheView();
+                const auto& Post = View.PostProcessSettings;
+                const bool bBattle = !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableTrainingBattlePost"));
+                Check(Post.bOverride_BloomIntensity == bBattle, TEXT("Training battle post at rest"));
+                CheckView = [this, Camera, Base = Post, Weight = View.PostProcessBlendWeight]() {
+                    const FMinimalViewInfo& Current = Camera->GetCameraCacheView();
+                    const auto& P = Current.PostProcessSettings;
+                    const bool bSame = Current.PostProcessBlendWeight == Weight
+                        && P.bOverride_AutoExposureMethod == Base.bOverride_AutoExposureMethod
+                        && P.AutoExposureMethod == Base.AutoExposureMethod
+                        && P.AutoExposureBias == Base.AutoExposureBias
+                        && P.bOverride_BloomIntensity == Base.bOverride_BloomIntensity
+                        && P.BloomIntensity == Base.BloomIntensity
+                        && P.BloomThreshold == Base.BloomThreshold
+                        && P.bOverride_ColorGradingIntensity == Base.bOverride_ColorGradingIntensity
+                        && P.ColorGradingIntensity == Base.ColorGradingIntensity
+                        && P.ColorGradingLUT == Base.ColorGradingLUT
+                        && P.WeightedBlendables.Array.Num() == Base.WeightedBlendables.Array.Num();
+                    if (!bSame) Check(false, TEXT("Training camera grade changed during an ultimate"));
+                };
+            });
+            for (const bool bAxe : {false, true})
+            {
+                if (bAxe)
+                {
+                    Do([this]() { Form->AddStarlight(100.f); });
+                    Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+                    Idle();
+                }
+                Do([this]() { Combat->SetUltimateSP(80); });
+                Tap(EKeys::R, bAxe ? TEXT("Attack52") : TEXT("Attack51"));
+                // Interrupt inside the original colour/outline pass as well as
+                // exercising the long recovery after the camera returns to follow.
+                Frame(bAxe ? 3.65f : 5.5f, bAxe ? TEXT("axe-effect") : TEXT("sword-effect"));
+                if (bInterrupt) Do([this]() { Motion->StopAction(); });
+                else Frame(8.5f, bAxe ? TEXT("axe-recovery") : TEXT("sword-recovery"));
+                Idle();
+                Wait(.4);
+                Shot(bAxe ? TEXT("axe-after") : TEXT("sword-after"));
+            }
+            Do([this]() { Check(!Axe() && Action().IsNone(), TEXT("Ultimates settled")); });
+        }
+        void UltimatePost() { PlayUltimates(false); }
+        void UltimateInterrupt() { PlayUltimates(true); }
+
         void StartMix()
         {
             Do([this]() {
@@ -549,5 +604,7 @@ NANAMI_SHOW_CASE(Pointer)
 NANAMI_SHOW_CASE(Sound)
 NANAMI_SHOW_CASE(Chain)
 NANAMI_SHOW_CASE(Rotation)
+NANAMI_SHOW_CASE(UltimatePost)
+NANAMI_SHOW_CASE(UltimateInterrupt)
 #undef NANAMI_SHOW_CASE
 #endif

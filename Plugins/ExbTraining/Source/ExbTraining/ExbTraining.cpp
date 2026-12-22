@@ -307,9 +307,9 @@ public:
         {
             return;
         }
-        // Only the normal training camera installs this exact object. Attack51/52,
-        // cinematics and disabled battle post leave no such blendable. Edit the local
-        // view copy, never the camera, the combat subsystem or a post process volume.
+        // The training camera keeps this marker during ability tracks, including
+        // both ultimates. Consume it only on the local view so the camera's grade
+        // and the separate, timed ability volumes are left intact.
         auto& S = POV.PostProcessSettings;
         auto& List = S.WeightedBlendables.Array;
         const int32 Index = List.IndexOfByPredicate([](const FWeightedBlendable& B)
