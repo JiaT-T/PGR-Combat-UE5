@@ -455,8 +455,10 @@ bool UNanamiLocalVfxComponent::ReadCues()
     {
         return false;
     }
-    const bool bLeapEnabled = bTrainingYellowLeap && GetWorld() &&
-        UWorld::RemovePIEPrefix(GetWorld()->GetPackage()->GetName()) == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") &&
+    const FString Map = GetWorld() ? UWorld::RemovePIEPrefix(GetWorld()->GetPackage()->GetName()) : FString();
+    const bool bLeapEnabled = bTrainingYellowLeap &&
+        (Map == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") ||
+         Map == TEXT("/Game/LocalTraining/Scene00001ExbArt/L_NanamiTraining")) &&
         !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
     for (const FString& Line : Lines)
     {

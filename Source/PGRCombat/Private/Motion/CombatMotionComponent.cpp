@@ -243,6 +243,24 @@ FName UCombatMotionComponent::GetCurrentActionSection() const
 }
 
 // 对照目标段的实际时间，避免写死动画时长或重播已进入的收刀。
+bool UCombatMotionComponent::GetActionSectionRange(FName Section, float& Start, float& End) const
+{
+    const FAnimMontageInstance* Instance = GetPlayingInstance();
+    const UAnimMontage* Montage = Instance ? Instance->Montage.Get() : nullptr;
+    const int32 Index = Montage ? Montage->GetSectionIndex(Section) : INDEX_NONE;
+    if (Index == INDEX_NONE) return false;
+    Montage->GetSectionStartAndEndTime(Index, Start, End);
+    return End > Start;
+}
+
+bool UCombatMotionComponent::AdvanceWithinActionSection(FName Section, float Seconds)
+{
+    FAnimMontageInstance* Instance = GetPlayingInstance();
+    if (!Instance || Instance->GetCurrentSection() != Section || !(Seconds > 0.f)) return false;
+    Instance->SetPosition(FMath::Min(Instance->GetPosition() + Seconds, Instance->Montage->GetPlayLength()));
+    return true;
+}
+
 bool UCombatMotionComponent::IsBeforeActionSection(FName Section) const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance();

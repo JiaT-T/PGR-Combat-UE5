@@ -4,6 +4,7 @@
 #include "Animation/AnimMontage.h"
 #include "Character/PGRCombatCharacter.h"
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -221,7 +222,14 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
         }
         if (Position == 0.f)
         {
-            Play(*Character, Route, InstanceId, 0.f);
+            // 两种剑盾必杀共用 Attack51 和起手音源，记录实际分流的源技能。
+            FRoute Opening = Route;
+            if (Opening.SourceSkill == 130837)
+            {
+                const auto* Form = Character->FindComponentByClass<UNanamiFormComponent>();
+                if (Form && Form->HasBlazingEmblem()) Opening.SourceSkill = 130839;
+            }
+            Play(*Character, Opening, InstanceId, 0.f);
         }
         else
         {

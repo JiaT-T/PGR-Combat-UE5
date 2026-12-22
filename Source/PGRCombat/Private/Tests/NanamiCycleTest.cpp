@@ -1,0 +1,538 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiOrbComponent.h"
+#include "Motion/CombatMotionComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "InputKeyEventArgs.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/AutomationTest.h"
+#include "Tests/AutomationCommon.h"
+
+namespace NanamiCycle
+{
+    // Fresh world per test. Thunder/Burn use player input only, with -NanamiOrbSeed=1 for a reproducible 5/3 opening.
+    struct FScenario
+    {
+        FAutomationTestBase& Test;
+        UWorld* World = AutomationCommon::GetAnyGameWorld();
+        APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+        ACharacter* Pawn = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+        UCombatComponent* Combat = Pawn ? Pawn->FindComponentByClass<UCombatComponent>() : nullptr;
+        UNanamiFormComponent* Form = Pawn ? Pawn->FindComponentByClass<UNanamiFormComponent>() : nullptr;
+        UNanamiOrbComponent* Orbs = Pawn ? Pawn->FindComponentByClass<UNanamiOrbComponent>() : nullptr;
+        UCombatMotionComponent* Motion = Pawn ? Pawn->FindComponentByClass<UCombatMotionComponent>() : nullptr;
+        TArray<TFunction<bool()>> Steps;
+        int32 Index = 0;
+        double At = 0.0;
+        double LastKey = -10.0;
+        bool bDown = false;
+        bool bFailed = false;
+        int64 PreviousId = 0;
+        double Now() const { return World->GetTimeSeconds(); }
+        double Age() const { return Now() - At; }
+        FName Action() const { return Combat->GetActiveActionId(); }
+        int64 Id() const { return Combat->GetActiveInstanceId(); }
+        float Star() const { return Form->GetStarlight(); }
+        int32 SP() const { return Combat->GetUltimateSP(); }
+        int32 Charge() const { return Form->GetOverload(); }
+        bool Axe() const { return Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe; }
+        FNanamiOrbState Balls() const { return Orbs->GetOrbState(); }
+        void Key(FKey K, bool Down)
+        {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(K, Down ? IE_Pressed : IE_Released, Down ? 1.f : 0.f));
+        }
+
+        explicit FScenario(FAutomationTestBase& InTest) : Test(InTest)
+        {
+            if (!World || !Combat || !Form || !Motion || !Orbs)
+            {
+                Test.AddError(TEXT("Missing Nanami in game world"));
+                bFailed = true;
+                return;
+            }
+            At = Now();
+            Delay(.35);
+        }
+
+        void Check(bool Ok, const TCHAR* What)
+        {
+            const FString S = FString::Printf(TEXT("CYCLE step=%d %s t=%.3f action=%s id=%lld pos=%.3f star=%.1f ov=%d sp=%d r=%d b=%d flags=%d%d matrix=%d units=%d stacks=%d bonus=%d"),
+                Index, What, Now(), *Action().ToString(), Id(), Motion->GetActionMontagePosition(), Star(), Charge(), SP(),
+                Balls().RedStock, Balls().BlueStock, Balls().bRedFollowUp, Balls().bBlueFollowUp, Balls().bRedTriplePing,
+                Form->GetHoldUnits(), Form->GetPendingAxeUltimateStacks(), Form->GetResourceBonusPercent(Id()));
+            if (Ok) Test.AddInfo(S);
+            else { Test.AddError(S); bFailed = true; }
+        }
+        void Do(TFunction<void()> F)
+        {
+            Steps.Add([F = MoveTemp(F)]() { F(); return true; });
+        }
+        void Delay(double Seconds) { Steps.Add([this, Seconds]() { return Age() >= Seconds; }); }
+        void Idle() { Steps.Add([this]() { return Action().IsNone(); }); }
+        bool Tick()
+        {
+            if (bFailed || !Steps.IsValidIndex(Index)) return true;
+            if (Age() > 13.) { Check(false, TEXT("Timed out")); return true; }
+            if (Steps[Index]()) { ++Index; At = Now(); }
+            return bFailed || !Steps.IsValidIndex(Index);
+        }
+        void Tap(FKey K, FName Want)
+        {
+            Do([this]() { PreviousId = Id(); LastKey = -10.; bDown = false; });
+            Steps.Add([this, K, Want]() {
+                if (bDown) { Key(K, false); bDown = false; }
+                if (Id() != PreviousId && Action() == Want) return true;
+                if (Now() >= LastKey + .14) { Key(K, true); bDown = true; LastKey = Now(); }
+                if (Age() > 5.) { Check(false, *FString::Printf(TEXT("Expected %s"), *Want.ToString())); return true; }
+                return false;
+            });
+        }
+        void Hold(FKey K, FName Want)
+        {
+            Do([this, K]() { PreviousId = Id(); Key(K, true); });
+            Steps.Add([this, Want]() { return Action() == Want && PreviousId != Id(); });
+        }
+        void Release(FKey K) { Do([this, K]() { Key(K, false); }); }
+        void Fund()
+        {
+            Do([this]() { Check(Star() == 0 && SP() == 0 && Balls().RedStock == 5 && Balls().BlueStock == 3, TEXT("Fresh entry")); });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() { Check(Balls().RedStock == 5 && Balls().bRedFollowUp && !Balls().bBlueFollowUp && !SP(), TEXT("Free opening")); });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() { Check(Star() == 50 && SP() == 12 && Balls().RedStock == 2 && Balls().bBlueFollowUp && Balls().bRedFollowUp, TEXT("SS direct")); });
+            Tap(EKeys::Two, TEXT("Attack22"));
+            Do([this]() { Check(Star() == 100 && SP() == 24 && !Balls().BlueStock && !Balls().bBlueFollowUp && !Balls().bRedFollowUp, TEXT("Alternate once")); });
+            Idle();
+        }
+        void EnterAxe(int32 Expected)
+        {
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Do([this, Expected]() { Check(Axe() && SP() == Expected && Star() == 100 && FMath::IsNearlyEqual(Form->GetFormShield(), .3f * Combat->GetMaxLife()), TEXT("Tap switch")); });
+            Idle();
+        }
+        void Four(int32 Initial, int32 Fourth)
+        {
+            for (int32 I = 0; I < 4; ++I)
+            {
+                Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack6%d"), I + 1)));
+                Do([this, I]() { Check(Form->IsEnhancedAxeAction(Id()), TEXT("Axe qualified")); });
+                Steps.Add([this, I, Initial, Fourth]() {
+                    const int32 Energy[] = {4,12,22,34};
+                    const int32 Stars[] = {90,65,35,0};
+                    const int32 Overload[] = {30,105,195,300};
+                    if (Star() > Stars[I]) return false;
+                    Check(Star() == Stars[I] && Charge() == Overload[I] && SP() == FMath::Min(80, Initial + Energy[I] + (I == 3 ? Fourth : 0)), TEXT("Axe paid"));
+                    return true;
+                });
+            }
+            Idle();
+        }
+        void Heavy(int32 Amount, int32 Stacks, int32 Bonus, int32 Energy)
+        {
+            Hold(EKeys::J, TEXT("Attack42"));
+            Release(EKeys::J);
+            Do([this, Amount, Energy]() { Check(Star() == 0 && Charge() == Amount && SP() == Energy && !Form->GetPendingAxeUltimateStacks(), TEXT("Heavy merged")); });
+            Steps.Add([this, Stacks, Bonus]() {
+                if (Charge()) return false;
+                Check(Action() == TEXT("Attack42") && Motion->GetActionMontagePosition() >= .74f &&
+                    Form->GetPendingAxeUltimateStacks() == Stacks && Form->GetResourceBonusPercent(Id()) == Bonus &&
+                    Balls().bBlueTriplePing && Balls().bRedTriplePing, TEXT("Heavy marker"));
+                return true;
+            });
+            Idle();
+        }
+        void Ultimate(int32 Skill, int32 ExpectedStar, int32 ExpectedBonus)
+        {
+            const bool IsAxe = Skill == 130836;
+            const bool Burn = Skill == 130839;
+            Tap(EKeys::R, IsAxe ? TEXT("Attack52") : TEXT("Attack51"));
+            Do([this, Skill, ExpectedStar, ExpectedBonus, Burn]() {
+                Check(Form->GetUltimateSkillId() == Skill && !SP() && Star() == ExpectedStar && Form->GetResourceBonusPercent(Id(), 20) == ExpectedBonus
+                    && !Form->GetPendingAxeUltimateStacks() && Form->HasBlazingEmblem() == Burn, TEXT("Ultimate locked"));
+            });
+            Steps.Add([this, Burn]() {
+                if (!Form->HasUltimateField()) return false;
+                Check(Form->IsBurningField() == Burn && (!Burn || Form->HasEmberEmblem()) && !Form->HasBlazingEmblem(), TEXT("Field"));
+                return true;
+            });
+            Idle();
+            Do([this]() { Check(!Axe() && !Form->GetFormShield() && !Form->GetUltimateSkillId(), TEXT("Sword return")); });
+        }
+
+        void Thunder()
+        {
+            Fund();
+            EnterAxe(39);
+            Four(39, 16);
+            Heavy(300, 4, 160, 80);
+            Ultimate(130836, 100, 100);
+            EnterAxe(0);
+            Four(0, 0);
+            Do([this]() { Check(SP() == 34 && !Star() && Charge() == 300, TEXT("Second rotation without one-shot awards")); });
+        }
+        void Burn()
+        {
+            Fund();
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Do([this]() { Check(SP() == 39 && Star() == 100 && Axe(), TEXT("Hold switch")); });
+            Steps.Add([this, Middle = false, Second = false, Pressed = false, Last = 0]() mutable {
+                const int32 Units = Form->GetHoldUnits();
+                const FName Section = Motion->GetCurrentActionSection();
+                if (Units < Last || Units > 20 || Star() != 100 - 5 * Units || SP() != FMath::Min(80, 39 + 3 * Units))
+                {
+                    Check(false, TEXT("Hold payment sequence")); return true;
+                }
+                Last = Units;
+                if (Section == TEXT("Attack45") || Section == TEXT("Attack46"))
+                {
+                    if (!Middle) Check(Units == 10 && Form->HasBlazingEmblem(), TEXT("Midpoint"));
+                    Middle = true;
+                    if (Units != 10) Check(false, TEXT("Charge during gap"));
+                }
+                if (Section == TEXT("Attack47")) Second = true;
+                if (Pressed) { Key(EKeys::R, false); Pressed = false; }
+                if (Section == TEXT("Attack47") && Units == 15 && !Pressed) { Key(EKeys::R, true); Pressed = true; }
+                if (Section == TEXT("Attack48"))
+                {
+                    Check(Middle && Second && Units == 20 && !Axe() && Form->HasBlazingEmblem() && Balls().bBlueTriplePing &&
+                        Form->GetResourceBonusPercent(Id()) == 260, TEXT("Full separation"));
+                    return true;
+                }
+                if (Action() != TEXT("YellowHold")) Check(false, TEXT("Hold was interrupted"));
+                return false;
+            });
+            Release(EKeys::Three);
+            Idle();
+            Ultimate(130839, 100, 64);
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() >= 2; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(SP() == 12 + Form->GetHoldUnits() * 3 && Star() == 100 - 5 * Form->GetHoldUnits(),
+                TEXT("Ultimate restores only separation")); });
+        }
+        void Rank()
+        {
+            const int32 First = Form && Form->HasSS() ? 15 : 0;
+            const int32 Extra = Form && Form->HasSSS() ? 16 : 0;
+            EnterAxe(First);
+            Four(First, Extra);
+            Do([this, First, Extra]() { Check(SP() == 34 + First + Extra && !Star() && Charge() == 300, TEXT("Uncapped rank rewards")); });
+            Heavy(300, Extra ? 4 : 0, Extra ? 160 : 60, FMath::Min(80, 64 + First + Extra));
+        }
+        void Split()
+        {
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() == 4; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(Star() == 80 && SP() == 39 && Form->HasBlazingEmblem() && Balls().bRedTriplePing, TEXT("Four payments")); });
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() == 6; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(Star() == 50 && SP() == 57, TEXT("No repeated switches or separation awards")); });
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack48"); });
+            Do([this]() { Check(Star() == 0 && SP() == 80 && Form->GetHoldUnits() == 10 && Form->GetResourceBonusPercent(Id()) == 60, TEXT("Exactly fifty stops after first burst")); });
+            Release(EKeys::Three);
+            Idle();
+        }
+        void Matrix()
+        {
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() == 10; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(Star() == 50 && SP() == 57 && Balls().bRedTriplePing, TEXT("Ready matrix")); });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() { Check(Balls().RedStock == 5 && Balls().bRedTriplePing, TEXT("Opening keeps matrix")); });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() { Check(Balls().RedStock == 4 && !Balls().bBlueTriplePing && !Balls().bRedTriplePing && SP() == 69 && Star() == 100, TEXT("One stock triple")); });
+            Tap(EKeys::Two, TEXT("Attack22"));
+            Do([this]() { Check(!Balls().BlueStock && SP() == 80 && !Balls().bBlueFollowUp && !Balls().bRedFollowUp, TEXT("One shared grant")); });
+            Idle();
+        }
+
+        void LowStock()
+        {
+            // seed 17 → red 1, blue 7. seed 6 → red 2, blue 6. seed 36 → red 0, blue 8.
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() {
+                PreviousId = Balls().RedStock;
+                Check(PreviousId <= 2 && !Star() && !SP() && Balls().bRedFollowUp == (PreviousId > 0), TEXT("Sparse opening"));
+            });
+            Steps.Add([this, Last = -1., Held = false, Seen = int64(0)]() mutable {
+                if (!Seen) Seen = Id();
+                if (Held) { Key(EKeys::One, false); Held = false; }
+                if (Id() && Id() != Seen)
+                {
+                    const int32 Count = 8 - Balls().BlueStock;
+                    const bool ExpectedSS = Form->HasSS() && Count > 0;
+                    Check(Action() == (Count ? FName(TEXT("Attack12")) : FName(TEXT("Attack11"))) && !Balls().RedStock &&
+                        Balls().bRedFollowUp == ExpectedSS && Balls().bBlueFollowUp == ExpectedSS && Star() == 10 * Count &&
+                        SP() == (Count == 2 ? 7 : Count == 1 ? 3 : 0), TEXT("Low stock result"));
+                    return true;
+                }
+                if (Now() >= Last + .15) { Key(EKeys::One, true); Held = true; Last = Now(); }
+                return false;
+            });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Delay(3.3);
+            Do([this]() { Check(!Balls().bRedFollowUp && !Balls().bBlueFollowUp && !Balls().RedStock, TEXT("No phantom follow-up")); });
+            Idle();
+            Do([this]() { Key(EKeys::Three, true); });
+            Delay(.45);
+            Release(EKeys::Three);
+            Delay(.5);
+            Do([this]() { Check(!Axe() && Action().IsNone() && Star() < 50 && !Form->HasBlazingEmblem(), TEXT("Underfunded hold denied")); });
+            Do([this]() { Key(EKeys::Three, true); });
+            Release(EKeys::Three);
+            Delay(.25);
+            Do([this]() { Check(!Axe() && Action().IsNone(), TEXT("Underfunded tap denied")); });
+        }
+        void FullHeavy()
+        {
+            EnterAxe(15);
+            Heavy(150, 2, 180, 45);
+            Tap(EKeys::Three, TEXT("YellowAxeToSword"));
+            Do([this]() { Check(!Axe() && !Form->GetPendingAxeUltimateStacks() && !Form->GetFormShield(), TEXT("Disassembly clears stacks")); });
+            Idle();
+            Tap(EKeys::One, TEXT("Attack11"));
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() { Check(Star() == 50 && SP() == 57 && Balls().RedStock == 4, TEXT("Heavy matrix applies once")); });
+            Idle();
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack48"); });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(SP() == 80 && Form->HasBlazingEmblem(), TEXT("Ready to wait for expiry")); });
+            Delay(6.0);
+            Do([this]() { Check(!Form->HasBlazingEmblem(), TEXT("Expired before cast")); });
+            Ultimate(130837, 100, 0);
+        }
+        void Overflow()
+        {
+            EnterAxe(15);
+            Four(15, 16);
+            // Boundary setup only. Existing 300, externally restored 100 and +50 must cap before the marker.
+            Do([this]() { Form->AddStarlight(100.f); });
+            Heavy(300, 4, 210, 80);
+            Ultimate(130836, 100, 100);
+        }
+        void RepeatUltimate()
+        {
+            Do([this]() { Form->ConsumeStarlight(100.f); Combat->SetUltimateSP(80); });
+            Ultimate(130837, 100, 0);
+            Do([this]() { Form->ConsumeStarlight(70.f); Combat->SetUltimateSP(80); });
+            Ultimate(130837, 30, 0);
+            Do([this]() { Check(!Balls().bRedTriplePing && !Balls().bBlueTriplePing, TEXT("No matrix created by ultimate")); });
+        }
+        void Dodge()
+        {
+            Steps.Add([this, Last = -2., Down = false, Seen = int64(0), Starts = 0, Depleted = -1.]() mutable {
+                if (Down) { Key(EKeys::LeftShift, false); Down = false; }
+                if (Id() && Id() != Seen)
+                {
+                    Seen = Id();
+                    ++Starts;
+                    if (Depleted >= 0.)
+                    {
+                        Check(Now() - Depleted >= 1.96 && Now() - Depleted < 3.6 && Combat->GetDodgeDisplayFraction() < .02f,
+                            TEXT("Partial recovery permits dodge"));
+                        return true;
+                    }
+                    if (Combat->IsDodgeDisplayDepleted())
+                    {
+                        Check(Starts >= 4 && Starts <= 7 && Combat->GetDodgeDisplayFraction() == 0.f, TEXT("Depleted"));
+                        Depleted = Now();
+                    }
+                }
+                if (Depleted >= 0. && Now() - Depleted < 1.92 && !Combat->IsDodgeDisplayDepleted())
+                    Check(false, TEXT("Depleted lock ended early"));
+                if (Now() - Last > .07) { Key(EKeys::LeftShift, true); Down = true; Last = Now(); }
+                return false;
+            });
+            Idle();
+            Delay(2.4);
+            Do([this]() { Check(Combat->GetDodgeDisplayFraction() > 0 && !Combat->IsDodgeDisplayDepleted(), TEXT("Recovery continues")); });
+        }
+
+        // Controlled damage fixture. No enemy, target selection or hit detection is assumed.
+        void SimulateBasicHit()
+        {
+            AActor* Receiver = World->SpawnActor<AActor>();
+            if (!Receiver) { Check(false, TEXT("Spawn receiver")); return; }
+            Receiver->SetCanBeDamaged(true);
+            UGameplayStatics::ApplyDamage(Receiver, 5.f, PC, Pawn, nullptr);
+            Receiver->Destroy();
+        }
+        void Hit()
+        {
+            Tap(EKeys::J, TEXT("Attack01"));
+            Delay(1.7);
+            Do([this]() { Check(!SP() && Balls().RedStock + Balls().BlueStock == 8, TEXT("Empty swing")); });
+            Idle();
+            Tap(EKeys::J, TEXT("Attack01"));
+            Do([this]() { SimulateBasicHit(); SimulateBasicHit(); Check(SP() == 1, TEXT("SP once per instance")); });
+            Delay(1.68);
+            Do([this]() { Check(Balls().RedStock + Balls().BlueStock == 8, TEXT("Isolated hit ages out")); });
+            Idle();
+            Tap(EKeys::J, TEXT("Attack01"));
+            Do([this]() { SimulateBasicHit(); });
+            Delay(.92);
+            Do([this]() { SimulateBasicHit(); });
+            Delay(.69);
+            Do([this]() { Check(Balls().RedStock + Balls().BlueStock == 9 && SP() == 2, TEXT("Sustained hit +1")); });
+            Delay(1.55);
+            Do([this]() { Check(Balls().RedStock + Balls().BlueStock == 9, TEXT("Stopped hitting")); });
+            Idle();
+            Do([this]() {
+                Orbs->SetTrainingStock(ENanamiOrbColor::Red, 16);
+                Check(Balls().RedStock + Balls().BlueStock == 16, TEXT("Capacity fixture")); });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Do([this]() { SimulateBasicHit(); });
+            Delay(.9);
+            Do([this]() { SimulateBasicHit(); });
+            Delay(.8);
+            Do([this]() { Check(Balls().RedStock + Balls().BlueStock == 16 && SP() == 3, TEXT("No overflow")); });
+        }
+        void Shield()
+        {
+            EnterAxe(15);
+            Do([this]() {
+                const float Max = Combat->GetMaxLife();
+                UGameplayStatics::ApplyDamage(Pawn, 200.f, nullptr, nullptr, nullptr);
+                Check(Combat->GetCurrentLife() == Max && FMath::IsNearlyEqual(Form->GetFormShield(), .3f * Max - 200.f, .01f), TEXT("Shield absorbs"));
+                UGameplayStatics::ApplyDamage(Pawn, .3f * Max, nullptr, nullptr, nullptr);
+                Check(Combat->GetCurrentLife() == Max - 200.f && !Form->GetFormShield(), TEXT("Shield overflow"));
+            });
+            Tap(EKeys::Three, TEXT("YellowAxeToSword"));
+            Do([this]() { Check(!Form->GetFormShield() && !Axe(), TEXT("Shield removed")); });
+        }
+
+        void Guard()
+        {
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() {
+                Check(!Orbs->TryGuardContact(nullptr) && !Orbs->TryGuardContact(Pawn) && Balls().Stars == 0, TEXT("No invented guard"));
+                AActor* Source = World->SpawnActor<AActor>();
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Source, nullptr);
+                Check(Combat->GetCurrentLife() == Combat->GetMaxLife() && Balls().Stars == 1 && !Orbs->TryGuardContact(Source), TEXT("External guard once"));
+                Source->Destroy();
+            });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() {
+                Check(!Balls().Stars && Orbs->HasCrystalProtection() && Balls().bBlueFollowUp && Form->GetResourceBonusPercent(Id()) == 60,
+                    TEXT("Crystal consumed without losing SS"));
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, nullptr, nullptr);
+                Check(Combat->GetCurrentLife() == Combat->GetMaxLife() - 50.f, TEXT("Crystal protection"));
+            });
+            Delay(1.3);
+            Do([this]() { Check(!Orbs->HasCrystalProtection(), TEXT("Crystal protection ended")); });
+            Idle();
+            Delay(.35);
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Do([this]() { Check(Orbs->TryGuardContact(Pawn, 13082404) && Balls().Stars == 2, TEXT("Identified mark shockwave grants two")); });
+            Tap(EKeys::Two, TEXT("Attack22"));
+            Do([this]() { Check(Balls().Stars == 1 && !Balls().BlueStock && Balls().bBlueFollowUp && Balls().bRedFollowUp,
+                TEXT("One crystal per ping and empty blue")); });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() { Check(!Balls().Stars && !Balls().RedStock && !Balls().bBlueFollowUp && !Balls().bRedFollowUp, TEXT("Last crystal")); });
+            Idle();
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Delay(.62);
+            Do([this]() { Check(!Orbs->TryGuardContact(Pawn, 13082404) && !Balls().Stars, TEXT("Late guard denied")); });
+        }
+        void Expiry()
+        {
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() == 2; });
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(Balls().bRedTriplePing && Form->HasBlazingEmblem(), TEXT("Grant on separation")); });
+            Delay(6.8);
+            Do([this]() {
+                Check(!Balls().bRedTriplePing && !Balls().bBlueTriplePing && !Form->HasBlazingEmblem(), TEXT("Matrix and blazing timeout"));
+                Orbs->TryGrantMatrixPing();
+                Check(!Balls().bRedTriplePing, TEXT("Matrix cooldown"));
+            });
+            Delay(2.);
+            Do([this]() { Orbs->TryGrantMatrixPing(); Check(Balls().bRedTriplePing, TEXT("Matrix ready again")); });
+        }
+        void HoldCap()
+        {
+            // Remove rank-only SP from the fixture to make every five-star debit observable below the 80 cap.
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Do([this]() { Check(Form->GetRank() == ENanamiRank::S && SP() == 0, TEXT("S energy baseline")); });
+            Steps.Add([this]() {
+                if (Motion->GetCurrentActionSection() == TEXT("Attack48"))
+                {
+                    Check(SP() == 72 && Form->GetHoldUnits() == 20 && !Star(), TEXT("60 earned plus 12 for separation")); return true;
+                }
+                if (SP() != 3 * Form->GetHoldUnits()) Check(false, TEXT("SP diverged from paid units"));
+                return false;
+            });
+            Release(EKeys::Three);
+            Idle();
+        }
+        void NoBonusOnCancel()
+        {
+            EnterAxe(15);
+            for (int32 I = 0; I < 3; ++I)
+            {
+                Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack6%d"), I + 1)));
+                Steps.Add([this, I]() { const int32 Values[] = {90,65,35}; return Star() == Values[I]; });
+            }
+            Tap(EKeys::J, TEXT("Attack64"));
+            Tap(EKeys::Three, TEXT("YellowAxeToSword"));
+            Do([this]() { Check(Star() == 35 && Charge() == 195 && SP() == 37, TEXT("Abort before fourth marker")); });
+            Idle();
+            Do([this]() { Form->AddStarlight(65.f); Combat->SetUltimateSP(0); });
+            EnterAxe(0);
+            for (int32 I = 0; I < 4; ++I)
+            {
+                Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack6%d"), I + 1)));
+                Steps.Add([this, I]() { const int32 Values[] = {90,65,35,0}; return Star() == Values[I]; });
+            }
+            Do([this]() { Check(SP() == 50 && Charge() == 300, TEXT("First paid fourth still eligible")); });
+        }
+
+    };
+    using FBuild = void (FScenario::*)();
+    bool Run(FAutomationTestBase& Test, FBuild Build)
+    {
+        TSharedRef<FScenario> Runner = MakeShared<FScenario>(Test);
+        if (Runner->bFailed) return false;
+        ((*Runner).*Build)();
+        ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([Runner]() { return Runner->Tick(); }));
+        return true;
+    }
+}
+
+#define NANAMI_CYCLE_CASE(Name) \
+    IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiCycle##Name, "PGR.Nanami.Cycle." #Name, EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter) \
+    bool FNanamiCycle##Name::RunTest(const FString&) { return NanamiCycle::Run(*this, &NanamiCycle::FScenario::Name); }
+
+NANAMI_CYCLE_CASE(Thunder)
+NANAMI_CYCLE_CASE(Burn)
+NANAMI_CYCLE_CASE(Rank)
+NANAMI_CYCLE_CASE(Split)
+NANAMI_CYCLE_CASE(Matrix)
+NANAMI_CYCLE_CASE(LowStock)
+NANAMI_CYCLE_CASE(FullHeavy)
+NANAMI_CYCLE_CASE(Overflow)
+NANAMI_CYCLE_CASE(RepeatUltimate)
+NANAMI_CYCLE_CASE(Dodge)
+NANAMI_CYCLE_CASE(Hit)
+NANAMI_CYCLE_CASE(Shield)
+NANAMI_CYCLE_CASE(Guard)
+NANAMI_CYCLE_CASE(Expiry)
+NANAMI_CYCLE_CASE(HoldCap)
+NANAMI_CYCLE_CASE(NoBonusOnCancel)
+#undef NANAMI_CYCLE_CASE
+#endif

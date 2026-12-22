@@ -1,6 +1,7 @@
 #include "Combat/CombatComponent.h"
 #include "NanamiActionAudio.h"
 #include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiOrbComponent.h"
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -200,7 +201,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     return StartAction(Command, ActionId, ECombatActionEvent::Chained);
 }
 
-// 盾斧待机按下立即起首段，其他状态保留按下时的资格以区分轻击与重击。
+// 盾斧待机且具备重击资格时先保留资源。松手确认轻击，长按确认崩殛。
 ECombatInputResult UCombatComponent::BeginBasicPress(FName TapAction)
 {
     if (BasicPressedAt >= 0.0 || (!BufferedActionId.IsNone() && BufferedPhase == ECombatInputPhase::Held))
@@ -209,8 +210,9 @@ ECombatInputResult UCombatComponent::BeginBasicPress(FName TapAction)
     }
 
     const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+    // 超量达标时也不能抢播 Attack61，否则第六帧会提前扣掉本次崩殛的星芒。
     const bool bReserveStarsForHold = ActiveInstanceId == 0 && TapAction == TEXT("Attack61") && Form
-        && Form->CanStartAxeHeavy() && !Form->IsOverloadCharged();
+        && Form->CanStartAxeHeavy();
     const bool bIdleLight = ActiveInstanceId == 0 && !TapAction.IsNone() && !bReserveStarsForHold;
     if (bIdleLight)
     {
@@ -405,9 +407,17 @@ bool UCombatComponent::TryTrainingAction(FName Action, FString& Message)
 }
 #endif
 
-void UCombatComponent::OnOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType*, AController*, AActor*)
+void UCombatComponent::OnOwnerDamaged(AActor* DamagedActor, float Damage, const UDamageType*, AController*, AActor* DamageCauser)
 {
-    if (DamagedActor == GetOwner() && FMath::IsFinite(Damage) && Damage > 0.f) SetLife(CurrentLife - Damage);
+    if (DamagedActor != GetOwner() || !FMath::IsFinite(Damage) || Damage <= 0.f) return;
+    if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>())
+    {
+        if (Orbs->TryGuardContact(DamageCauser)) return;
+        if (Orbs->HasCrystalProtection()) Damage *= .5f;
+    }
+    if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>())
+        Damage = Form->AbsorbFormDamage(Damage);
+    SetLife(CurrentLife - Damage);
 }
 
 void UCombatComponent::OnOwnerControllerChanged(APawn* Pawn, AController*, AController* NewController)
@@ -424,14 +434,17 @@ void UCombatComponent::OnOwnerInflictedDamage(float Damage, const UDamageType*, 
 {
     if (!FMath::IsFinite(Damage) || Damage <= 0.f || !DamagedActor || DamagedActor == GetOwner() ||
         DamageCauser != GetOwner() || ActiveCommand != ECombatCommand::BasicAttack ||
-        ActiveInstanceId == 0 || LastBasicSPEarnedInstance == ActiveInstanceId) return;
+        ActiveInstanceId == 0) return;
 
     static const TSet<FName> BasicActions = {TEXT("Attack01"), TEXT("Attack02"), TEXT("Attack03"), TEXT("Attack04"),
         TEXT("Attack61"), TEXT("Attack62"), TEXT("Attack63"), TEXT("Attack64")};
     if (!BasicActions.Contains(ActiveActionId)) return;
     // Behavior1308 节点 1130 在取得强化资格时清除通用命中回能标志。
     const auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
-    if (!Form || Form->IsEnhancedAxeAction(ActiveInstanceId)) return;
+    if (!Form) return;
+    // 100051 的持续命中窗口与 998 单次回能标记分开。强化普攻仍可维持补球窗口。
+    if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>()) Orbs->RegisterBasicHit();
+    if (Form->IsEnhancedAxeAction(ActiveInstanceId) || LastBasicSPEarnedInstance == ActiveInstanceId) return;
     LastBasicSPEarnedInstance = ActiveInstanceId;
     AddUltimateSP(1);
 }
@@ -493,10 +506,16 @@ bool UCombatComponent::IsDodgeDisplayDepleted() const
         && GetWorld()->GetTimeSeconds() - LastDodgeDisplaySpend < DodgeDepletedRecoveryDelay;
 }
 
+// 1308/26109 比较的是剩余值与 0。扣费 250 在成功起播后进行，余量不足一格仍可用。
+bool UCombatComponent::HasDodgeResource() const
+{
+    return !GetOwner()->FindComponentByClass<UNanamiFormComponent>() || GetDodgeDisplayFraction() > 0.f;
+}
+
 void UCombatComponent::CommitDodgeDisplaySpend()
 {
     const float Current = GetDodgeDisplayFraction();
-    if (Current <= KINDA_SMALL_NUMBER)
+    if (Current <= 0.f)
     {
         return;
     }
@@ -510,6 +529,11 @@ ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& 
     if (ActionId.IsNone())
     {
         return ECombatInputResult::Ignored;
+    }
+    if (!HasDodgeResource())
+    {
+        NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
+        return ECombatInputResult::Rejected;
     }
     if (ActiveInstanceId != 0)
     {
@@ -531,6 +555,12 @@ ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& 
 ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName ActionId, ECombatActionEvent PreviousEvent,
     const FVector& Direction)
 {
+    // 缓存兑现也要复核，不能先打断当前动作再拒绝。
+    if (Command == ECombatCommand::Dodge && !HasDodgeResource())
+    {
+        NotifyAction(ActionId, 0, ECombatActionEvent::Rejected);
+        return ECombatInputResult::Rejected;
+    }
     if (ActionId == TEXT("Attack42"))
     {
         const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();

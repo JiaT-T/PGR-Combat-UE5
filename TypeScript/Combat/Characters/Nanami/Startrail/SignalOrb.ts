@@ -14,11 +14,11 @@ export interface OrbState {
 export interface NanamiOrbComponent {
     // 读取当前角色信号球数据的一份快照。
     GetOrbState(): OrbState;
-    // 读取训练场样例中普通二段所选同色组的大小。
-    GetTrainingGroupSize(color: ENanamiOrbColor): number;
-    // 将本次动作的实际支出、有效消球档位和下一状态一起提交。
+    // 查询当前同色组实际可消的数量。
+    GetPingGroupSize(color: ENanamiOrbColor): number;
+    // 脚本选招并提交消耗档位，组件校验库存并维护升阶和超算时限。
     ApplyOrbResult(instanceId: bigint, color: ENanamiOrbColor, spentOrbs: number, effectivePings: number, spentStars: number,
-                      followUp: boolean, triplePing: boolean): void;
+                   opening: boolean): void;
 }
 
 const redOrb = {
@@ -68,7 +68,7 @@ export function onOrbStarted(combat: CombatComponent, actionId: string, instance
     if (action === orb.opening.toLowerCase()) {
         // 原包按本色库存决定是否施加二段 Buff；零球起手不刷新已有计时。
         if (state[orb.stockKey] > 0) {
-            orbs.ApplyOrbResult(instanceId, orb.color, 0, 0, 0, true, triple);
+            orbs.ApplyOrbResult(instanceId, orb.color, 0, 0, 0, true);
         }
         return;
     }
@@ -78,9 +78,7 @@ export function onOrbStarted(combat: CombatComponent, actionId: string, instance
         return;
     }
 
-    const spent = triple ? 1 : Math.min(stock, orbs.GetTrainingGroupSize(orb.color));
+    const spent = triple ? 1 : Math.min(stock, orbs.GetPingGroupSize(orb.color));
     const spentStars = Math.min(1, state.Stars);
-    // GP 中零星且耗光本色库存时，二段图标仍会显示约三秒。
-    const keepIcon = state.Stars > spentStars || (spentStars === 0 && spent === stock);
-    orbs.ApplyOrbResult(instanceId, orb.color, spent, triple ? 3 : spent, spentStars, keepIcon, false);
+    orbs.ApplyOrbResult(instanceId, orb.color, spent, triple ? 3 : spent, spentStars, false);
 }

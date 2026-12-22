@@ -57,20 +57,24 @@ public:
     bool SetTrainingStock(ENanamiOrbColor Color, int32 Count);
 #endif
 
-    // 返回训练场为普通二段预置的同色组大小，实际原作选组策略待验证。
+    // 按当前颜色的实际库存查询可用消球组。超算的实际支出和有效档位单独结算。
     UFUNCTION(BlueprintPure, Category = "Orbs")
-    int32 GetTrainingGroupSize(ENanamiOrbColor Color) const;
+    int32 GetPingGroupSize(ENanamiOrbColor Color) const;
+    void RegisterBasicHit();
+    void TryGrantMatrixPing();
+    void RefreshMatrixPing();
 
-    // 敌方攻击接入后提供格挡机会查询；默认无机会，由正常的一段动作起手。
+    // 130810 的格挡窗口只存在于当前一段起手；调用者需提供真实接触来源。
     UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Orbs|Guard")
     bool HasGuardOpportunity(ENanamiOrbColor Color) const;
-    // 未提供敌方攻击窗口与距离时没有可格挡目标。
     virtual bool HasGuardOpportunity_Implementation(ENanamiOrbColor Color) const;
+    bool TryGuardContact(const AActor* Source, int32 MissileId = 0);
+    bool HasCrystalProtection() const;
 
     // 将脚本计算出的信号球结算一次应用到仍有效的动作实例。
     UFUNCTION()
     void ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color, int32 SpentOrbs, int32 EffectivePings, int32 SpentStars,
-                        bool bFollowUp, bool bTriplePing);
+                        bool bOpening);
 
     UPROPERTY(BlueprintAssignable, Category = "Orbs")
     FNanamiOrbStateChanged OnOrbStateChanged;
@@ -82,7 +86,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
-    // 当前训练用例的起始库存。原作的入场库存规则确认后再提供相应预设。
+    // 仅显式启用训练预设时使用旧版固定库存。
     UPROPERTY(EditAnywhere, Category = "Training|Orbs", meta = (ClampMin = "0", ClampMax = "16"))
     int32 InitialRedStock = 5;
 
@@ -96,14 +100,25 @@ private:
     UPROPERTY(EditAnywhere, Category = "Training|Orbs")
     bool bRefillTrainingStars = false;
 
-    UPROPERTY(EditAnywhere, Category = "Training|Orbs", meta = (ClampMin = "1", ClampMax = "3"))
-    int32 TrainingRedGroupSize = 3;
-
     UPROPERTY(Transient)
     TObjectPtr<UCombatComponent> Combat;
 
-    UPROPERTY(EditAnywhere, Category = "Training|Orbs", meta = (ClampMin = "1", ClampMax = "3"))
-    int32 TrainingBlueGroupSize = 3;
+    FRandomStream BallRandom;
+    ENanamiOrbColor RandomColor();
+    void AddBalls(ENanamiOrbColor Color, int32 Count);
+    void CheckHitWindow();
+    void ClearMatrixPing();
+    void ClearDirectFollowUp();
+    void SetBothFollowUps(bool bEnabled);
+
+    FTimerHandle DirectTimer;
+    FTimerHandle MatrixTimer;
+    FTimerHandle HitTimer;
+    double LastHitAt = 0.0;
+    double MatrixReadyAt = 0.0;
+    double GuardReadyAt = 0.0;
+    double CrystalProtectionEnd = 0.0;
+    int64 LastGuardInstance = 0;
 
     // GP 录像中红蓝各自约三秒到期，使用游戏时间以跟随暂停。
     UPROPERTY(EditDefaultsOnly, Category = "Orbs", meta = (ClampMin = "0.01"))

@@ -136,6 +136,7 @@ private:
 
     double LastDodgeDisplaySpend = 0.0;
     float DodgeDisplayAfterSpend = 1.f;
+    bool HasDodgeResource() const;
     void CommitDodgeDisplaySpend();
 
     // 盾斧待机按下即起手，连段中记录按下窗口，同时开始判断这次长按。

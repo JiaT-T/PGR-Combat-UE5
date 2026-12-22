@@ -3,10 +3,13 @@
 
 #include "Combat/CombatComponent.h"
 #include "Engine/World.h"
+#include "Motion/CombatMotionComponent.h"
 #include "TimerManager.h"
 #include "GameFramework/Actor.h"
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
 #include "GameFramework/Pawn.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "UI/NanamiTrainingGM.h"
 #endif
 
@@ -29,107 +32,198 @@ bool UNanamiOrbComponent::SetTrainingStock(ENanamiOrbColor Color, int32 Count)
 }
 #endif
 
-// 读取本角色的训练预设，保留战斗组件以校验每次资源提交的实例。
 void UNanamiOrbComponent::BeginPlay()
 {
     Super::BeginPlay();
-    OrbState = FNanamiOrbState();
-    OrbState.RedStock = FMath::Clamp(InitialRedStock, 0, MaxStock);
-    OrbState.BlueStock = FMath::Clamp(InitialBlueStock, 0, MaxStock - OrbState.RedStock);
-    OrbState.Stars = bRefillTrainingStars ? 2 : FMath::Clamp(InitialStars, 0, 2);
-    LastAppliedInstanceId = 0;
     Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
-    OnOrbStateChanged.Broadcast(OrbState);
-}
-
-// 退场后停止二段计时并关闭资源提交。
-void UNanamiOrbComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
-{
-    Combat = nullptr;
-    GetWorld()->GetTimerManager().ClearTimer(RedFollowUpTimer);
-    GetWorld()->GetTimerManager().ClearTimer(BlueFollowUpTimer);
-    Super::EndPlay(EndPlayReason);
-}
-
-// 默认没有敌方攻击上下文，后续由战斗场景提供格挡机会。
-bool UNanamiOrbComponent::HasGuardOpportunity_Implementation(ENanamiOrbColor Color) const
-{
-    return false;
-}
-
-// 按信号球颜色读取训练场的同色组大小。
-int32 UNanamiOrbComponent::GetTrainingGroupSize(ENanamiOrbColor Color) const
-{
-    switch (Color)
+    OrbState = FNanamiOrbState();
+    LastAppliedInstanceId = 0;
+    int32 Seed = FMath::Rand();
+    bool bTraining = false;
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+    FParse::Value(FCommandLine::Get(), TEXT("NanamiOrbSeed="), Seed);
+    bTraining = FParse::Param(FCommandLine::Get(), TEXT("NanamiTrainingPreset"));
+#endif
+    BallRandom.Initialize(Seed);
+    if (bTraining)
     {
-    case ENanamiOrbColor::Red:
-        return TrainingRedGroupSize;
-    case ENanamiOrbColor::Blue:
-        return TrainingBlueGroupSize;
-    default:
-        return 0;
-    }
-}
-
-// 校验实例和支出后一起发布新状态；三消结算数与实际扣除的库存分别记录。
-void UNanamiOrbComponent::ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color, int32 SpentOrbs, int32 EffectivePings,
-                                         int32 SpentStars, bool bFollowUp, bool bTriplePing)
-{
-    if (!Combat || Combat->GetActiveInstanceId() != InstanceId || InstanceId <= LastAppliedInstanceId
-        || SpentOrbs < 0 || !FMath::IsWithinInclusive(EffectivePings, 0, 3)
-        || !FMath::IsWithinInclusive(SpentStars, 0, OrbState.Stars))
-    {
-        return;
-    }
-
-    switch (Color)
-    {
-    case ENanamiOrbColor::Red:
-        if (SpentOrbs > OrbState.RedStock)
-        {
-            return;
-        }
-        OrbState.RedStock -= SpentOrbs;
-        OrbState.bRedTriplePing = bTriplePing;
-        break;
-    case ENanamiOrbColor::Blue:
-        if (SpentOrbs > OrbState.BlueStock)
-        {
-            return;
-        }
-        OrbState.BlueStock -= SpentOrbs;
-        OrbState.bBlueTriplePing = bTriplePing;
-        break;
-    default:
-        return;
-    }
-
-    LastAppliedInstanceId = InstanceId;
-    if (EffectivePings > 0)
-    {
-        if (UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>())
-        {
-            constexpr float StarlightByPing[] = {0.f, 15.f, 30.f, 50.f};
-            Form->AddStarlight(StarlightByPing[EffectivePings]);
-        }
-    }
-    if (SpentOrbs > 0 && EffectivePings > 0)
-    {
-        constexpr int32 EnergyByPing[] = {0, 3, 7, 12};
-        Combat->AddUltimateSP(EnergyByPing[EffectivePings]);
-    }
-    OrbState.Stars -= SpentStars;
-    // 使用亮星结算二段时，两色同时获得续段，或在最后一星耗尽时一起回退。
-    if (SpentStars > 0)
-    {
-        SetFollowUp(ENanamiOrbColor::Red, bFollowUp);
-        SetFollowUp(ENanamiOrbColor::Blue, bFollowUp);
+        AddBalls(ENanamiOrbColor::Red, InitialRedStock);
+        AddBalls(ENanamiOrbColor::Blue, InitialBlueStock);
     }
     else
     {
-        SetFollowUp(Color, bFollowUp);
+        // 100033 通用开局 0..3，130820 入场一球，100089 终阶解放首次入战同色三球。
+        // 180802 将普通随机球和第三色限制在红蓝两种。只在角色初始化发放，不随控制权反复发放。
+        for (int32 Index = 0; Index < 4; ++Index) AddBalls(RandomColor(), 1);
+        AddBalls(RandomColor(), 1);
+        AddBalls(RandomColor(), 3);
     }
+    OrbState.Stars = bRefillTrainingStars ? 2 : FMath::Clamp(InitialStars, 0, 2);
+    UE_LOG(LogNanamiOrbs, Display, TEXT("Entry seed=%d red=%d blue=%d training=%d"),
+        Seed, OrbState.RedStock, OrbState.BlueStock, bTraining);
+    OnOrbStateChanged.Broadcast(OrbState);
+}
 
+void UNanamiOrbComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    Combat = nullptr;
+    GetWorld()->GetTimerManager().ClearAllTimersForObject(this);
+    Super::EndPlay(EndPlayReason);
+}
+
+ENanamiOrbColor UNanamiOrbComponent::RandomColor()
+{
+    return BallRandom.RandRange(0, 1) == 0 ? ENanamiOrbColor::Red : ENanamiOrbColor::Blue;
+}
+
+void UNanamiOrbComponent::AddBalls(ENanamiOrbColor Color, int32 Count)
+{
+    const int32 Space = MaxStock - OrbState.RedStock - OrbState.BlueStock;
+    int32& Stock = Color == ENanamiOrbColor::Red ? OrbState.RedStock : OrbState.BlueStock;
+    Stock += FMath::Clamp(Count, 0, Space);
+}
+
+void UNanamiOrbComponent::RegisterBasicHit()
+{
+    // 100051/1142、100052/1171、1174。多段命中只更新最近命中时间，不能重启 1.5 秒计时。
+    if (!Combat) return;
+    LastHitAt = GetWorld()->GetTimeSeconds();
+    FTimerManager& Timers = GetWorld()->GetTimerManager();
+    if (!Timers.IsTimerActive(HitTimer))
+        Timers.SetTimer(HitTimer, this, &ThisClass::CheckHitWindow, 1.5f, true);
+}
+
+void UNanamiOrbComponent::CheckHitWindow()
+{
+    if (!Combat || Combat->GetCurrentLife() <= 0.f || GetWorld()->GetTimeSeconds() - LastHitAt >= 1.0)
+    {
+        GetWorld()->GetTimerManager().ClearTimer(HitTimer);
+        return;
+    }
+    if (OrbState.RedStock + OrbState.BlueStock >= MaxStock) return;
+    AddBalls(RandomColor(), 1);
+    UE_LOG(LogNanamiOrbs, Display, TEXT("Hit award red=%d blue=%d"), OrbState.RedStock, OrbState.BlueStock);
+    OnOrbStateChanged.Broadcast(OrbState);
+}
+
+void UNanamiOrbComponent::TryGrantMatrixPing()
+{
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now < MatrixReadyAt) return;
+    MatrixReadyAt = Now + 12.0;
+    OrbState.bRedTriplePing = OrbState.bBlueTriplePing = true;
+    RefreshMatrixPing();
+    OnOrbStateChanged.Broadcast(OrbState);
+}
+
+void UNanamiOrbComponent::RefreshMatrixPing()
+{
+    // 190833 只能刷新仍持有的 100072。两色共用一次有效三消。
+    if (OrbState.bRedTriplePing)
+        GetWorld()->GetTimerManager().SetTimer(MatrixTimer, this, &ThisClass::ClearMatrixPing, 10.f, false);
+}
+
+void UNanamiOrbComponent::ClearMatrixPing()
+{
+    OrbState.bRedTriplePing = OrbState.bBlueTriplePing = false;
+    OnOrbStateChanged.Broadcast(OrbState);
+}
+
+bool UNanamiOrbComponent::HasGuardOpportunity_Implementation(ENanamiOrbColor Color) const
+{
+    if (!Combat || !Combat->GetActiveInstanceId() || Combat->GetActiveInstanceId() == LastGuardInstance ||
+        GetWorld()->GetTimeSeconds() < GuardReadyAt) return false;
+    const FName Action = Combat->GetActiveActionId();
+    if (!((Color == ENanamiOrbColor::Red && Action == TEXT("Attack11")) ||
+          (Color == ENanamiOrbColor::Blue && Action == TEXT("Attack21")))) return false;
+    const auto* Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
+    const float Position = Motion ? Motion->GetActionMontagePosition() : -1.f;
+    return Position >= 0.f && Position <= 10.f / 20.f + UE_SMALL_NUMBER;
+}
+
+bool UNanamiOrbComponent::TryGuardContact(const AActor* Source, int32 MissileId)
+{
+    // 64244/64245 只认 13082404 的耀雷冲击波。其它自伤、环境伤害和空挥不产生磐晶。
+    const bool bMarkShockwave = MissileId == 13082404;
+    if (!Combat || !IsValid(Source) || (!bMarkShockwave && Source == GetOwner())) return false;
+    const auto Color = Combat->GetActiveActionId() == TEXT("Attack11") ? ENanamiOrbColor::Red : ENanamiOrbColor::Blue;
+    if (!HasGuardOpportunity(Color)) return false;
+    LastGuardInstance = Combat->GetActiveInstanceId();
+    GuardReadyAt = GetWorld()->GetTimeSeconds() + .5;
+    OrbState.Stars = FMath::Min(2, OrbState.Stars + (bMarkShockwave ? 2 : 1));
+    OnOrbStateChanged.Broadcast(OrbState);
+    return true;
+}
+
+bool UNanamiOrbComponent::HasCrystalProtection() const
+{
+    return GetWorld() && GetWorld()->GetTimeSeconds() < CrystalProtectionEnd;
+}
+
+int32 UNanamiOrbComponent::GetPingGroupSize(ENanamiOrbColor Color) const
+{
+    // 角色使用分色按钮。常规档位按该色可用的一至三颗结算，特殊三消在提交时单独校验。
+    if (Color == ENanamiOrbColor::Red) return FMath::Min(3, OrbState.RedStock);
+    if (Color == ENanamiOrbColor::Blue) return FMath::Min(3, OrbState.BlueStock);
+    return 0;
+}
+
+void UNanamiOrbComponent::ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color, int32 SpentOrbs, int32 EffectivePings,
+                                         int32 SpentStars, bool bOpening)
+{
+    if (!Combat || Combat->GetActiveInstanceId() != InstanceId || InstanceId <= LastAppliedInstanceId) return;
+    const bool bRed = Color == ENanamiOrbColor::Red;
+    const FName ExpectedAction = bOpening ? (bRed ? TEXT("Attack11") : TEXT("Attack21"))
+                                         : (bRed ? TEXT("Attack12") : TEXT("Attack22"));
+    const int32 Group = GetPingGroupSize(Color);
+    if (ExpectedAction != Combat->GetActiveActionId() || !Group) return;
+    const bool bMatrix = OrbState.bRedTriplePing;
+    if (bOpening)
+    {
+        if (SpentOrbs || EffectivePings || SpentStars) return;
+    }
+    else if (!(bRed ? OrbState.bRedFollowUp : OrbState.bBlueFollowUp) ||
+        SpentOrbs != (bMatrix ? 1 : Group) || EffectivePings != (bMatrix ? 3 : Group) ||
+        SpentStars != FMath::Min(1, OrbState.Stars)) return;
+
+    LastAppliedInstanceId = InstanceId;
+    if (bOpening)
+    {
+        SetFollowUp(Color, true);
+    }
+    else
+    {
+        int32& Stock = bRed ? OrbState.RedStock : OrbState.BlueStock;
+        Stock -= SpentOrbs;
+        OrbState.Stars -= SpentStars;
+        // 180840/180841，消耗一层后持续 1.2 秒。重复触发不叠加倍率。
+        if (SpentStars) CrystalProtectionEnd = GetWorld()->GetTimeSeconds() + 1.2;
+        FTimerManager& Timers = GetWorld()->GetTimerManager();
+        if (bMatrix)
+        {
+            Timers.ClearTimer(MatrixTimer);
+            OrbState.bRedTriplePing = OrbState.bBlueTriplePing = false;
+        }
+
+        // 1015980–1015990。第一次二段开 180843，下一次红/蓝二段清除两色资格。
+        // 磐晶力场 1308120 单独消耗，不代替 SS 的一次直出。
+        auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+        if (Form && Form->HasSS() && !Timers.IsTimerActive(DirectTimer))
+        {
+            Timers.SetTimer(DirectTimer, this, &ThisClass::ClearDirectFollowUp, FollowUpDuration, false);
+            SetBothFollowUps(true);
+        }
+        else
+        {
+            Timers.ClearTimer(DirectTimer);
+            SetBothFollowUps(false);
+        }
+        // 180800/64553–64558 → 130860000。当前执行表的一、二消与技能说明 15/30 不一致。
+        constexpr float StarlightByPing[] = {0.f, 10.f, 20.f, 50.f};
+        constexpr int32 EnergyByPing[] = {0, 3, 7, 12};
+        if (Form) Form->AddStarlight(StarlightByPing[EffectivePings]);
+        Combat->AddUltimateSP(EnergyByPing[EffectivePings]);
+    }
     UE_LOG(LogNanamiOrbs, Display, TEXT("%s orb instance=%lld spent=%d pings=%d red=%d blue=%d stars=%d redFollow=%d blueFollow=%d"),
            *StaticEnum<ENanamiOrbColor>()->GetNameStringByValue(static_cast<int64>(Color)), InstanceId, SpentOrbs, EffectivePings,
            OrbState.RedStock, OrbState.BlueStock, OrbState.Stars, OrbState.bRedFollowUp, OrbState.bBlueFollowUp);
@@ -139,6 +233,20 @@ void UNanamiOrbComponent::ApplyOrbResult(int64 InstanceId, ENanamiOrbColor Color
         OrbState.Stars = 2;
         OnOrbStateChanged.Broadcast(OrbState);
     }
+}
+
+void UNanamiOrbComponent::SetBothFollowUps(bool bEnabled)
+{
+    FTimerManager& Timers = GetWorld()->GetTimerManager();
+    Timers.ClearTimer(RedFollowUpTimer);
+    Timers.ClearTimer(BlueFollowUpTimer);
+    OrbState.bRedFollowUp = OrbState.bBlueFollowUp = bEnabled;
+}
+
+void UNanamiOrbComponent::ClearDirectFollowUp()
+{
+    SetBothFollowUps(false);
+    OnOrbStateChanged.Broadcast(OrbState);
 }
 
 // 每色独立计时；刷新一种颜色不会推迟另一种颜色自然到期。

@@ -341,8 +341,9 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
     if (!TestTrue(TEXT("Heavy axe attachment"), Mesh && Mesh->GetAnimInstance() && Mesh->DoesSocketExist(TEXT("WeaponCase3")))) return false;
     bool bLeap = false;
     GConfig->GetBool(TEXT("/Script/PGRCombat.NanamiLocalVfxComponent"), TEXT("bTrainingYellowLeap"), bLeap, GGameIni);
-    // The leap is restricted to the ordinary training world, including when the Exb map has the same short name.
-    bLeap &= UWorld::RemovePIEPrefix(W->GetPackage()->GetName()) == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") &&
+    const FString MapName = UWorld::RemovePIEPrefix(W->GetPackage()->GetName());
+    bLeap &= (MapName == TEXT("/Game/Maps/Training/Nanami/L_NanamiTraining") ||
+              MapName == TEXT("/Game/LocalTraining/Scene00001ExbArt/L_NanamiTraining")) &&
         !FParse::Param(FCommandLine::Get(), TEXT("PGRDisableYellowLeap"));
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this,W,PC,C,F,Folder,Mesh,Start=-1.0,At=0.0,Stage=0,Shot=0,
         bLeap,bOut=false,bBack=false,bMask=false,bExit=false,bOverlap=false,
@@ -383,7 +384,8 @@ bool FPGRHoldVfxPlaytest::RunTest(const FString& Params)
         case 1: if(A==TEXT("Attack11")){key(EKeys::One,false);next();} break;
         case 2: if(T-At>1.08){key(EKeys::One,true);next();} break;
         case 3: if(A==TEXT("Attack12")){key(EKeys::One,false);next();}else if(T-At>.12){key(EKeys::One,false);key(EKeys::One,true);At=T;} break;
-        case 4: if(T-At>1.2&&A.IsNone()){key(EKeys::Two,true);next();} break;
+        // 等待 SS 直出窗口到期，确保蓝色一段和二段都被采样。
+        case 4: if(T-At>3.1&&A.IsNone()){key(EKeys::Two,true);next();} break;
         case 5: if(A==TEXT("Attack21")){key(EKeys::Two,false);next();} break;
         case 6: if(T-At>1.00){key(EKeys::Two,true);next();} break;
         case 7: if(A==TEXT("Attack22")){key(EKeys::Two,false);next();}else if(T-At>.12){key(EKeys::Two,false);key(EKeys::Two,true);At=T;} break;

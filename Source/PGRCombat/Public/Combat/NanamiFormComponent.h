@@ -17,6 +17,15 @@ enum class ENanamiWeaponForm : uint8
     ShieldAxe
 };
 
+// 对应 180809、180810+180811。跃升与升阶是两套独立条件。
+UENUM(BlueprintType)
+enum class ENanamiRank : uint8
+{
+    S,
+    SS,
+    SSS
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FNanamiFormChanged, ENanamiWeaponForm, Form);
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent))
@@ -25,7 +34,7 @@ class PGRCOMBAT_API UNanamiFormComponent : public UActorComponent, public IComba
     GENERATED_BODY()
 
 public:
-    // 只在焚冲攻击段启用逐帧星芒消耗。
+    // 只在有待结算动作标记时启用 Tick。
     UNanamiFormComponent();
 
     bool HandleCombatInput(ECombatCommand Command, ECombatInputPhase Phase, const FVector& WorldDirection) override;
@@ -59,7 +68,23 @@ public:
     UFUNCTION(BlueprintPure, Category = "Form")
     bool IsOverloadCharged() const { return bOverloadCharged; }
 
+    ENanamiRank GetRank() const { return Rank; }
+    bool HasSS() const { return Rank >= ENanamiRank::SS; }
+    bool HasSSS() const { return Rank >= ENanamiRank::SSS; }
+
     bool CanStartAxeHeavy() const;
+    // 实例有效期内查询，伤害侧提供命中目标当时的易燃或焚烧层数。
+    UFUNCTION(BlueprintPure, Category = "Form")
+    int32 GetResourceBonusPercent(int64 InstanceId, int32 BurnStacks = 0) const;
+    int32 GetPendingAxeUltimateStacks() const { return PendingAxeUltimateStacks; }
+    int32 GetHoldUnits() const { return HoldUnits; }
+    int32 GetUltimateSkillId() const { return UltimateSkillId; }
+    bool HasEmberEmblem() const;
+    bool HasUltimateField() const;
+    bool IsBurningField() const { return HasUltimateField() && bBurningField; }
+    float GetFormShield() const { return FormShield; }
+    float AbsorbFormDamage(float Damage);
+
     FSimpleMulticastDelegate OnResourcesChanged;
 
     // 经典普通战斗的 1308430 由成功焚冲授予，与收势回剑盾和必杀能量无关。
@@ -120,17 +145,37 @@ private:
     TObjectPtr<UCombatComponent> Combat;
     UPROPERTY(Transient)
     TObjectPtr<UCombatMotionComponent> Motion;
+    UPROPERTY(Config)
+    ENanamiRank Rank = ENanamiRank::SSS;
     UPROPERTY(EditDefaultsOnly, Category = "Training", meta = (ClampMin = "0", ClampMax = "100"))
     float InitialStarlight = 100.f;
+    bool bUseTrainingPreset = false;
     // 仅指定的训练模式允许低星芒点黄切盾斧，长按仍按实际星芒结算。
     UPROPERTY(Config)
     TSoftClassPtr<AGameModeBase> StarlightFreeTapTrainingMode;
     // 训练用输入阈值，单位为游戏秒。
     UPROPERTY(EditDefaultsOnly, Category = "Yellow Orb", meta = (ClampMin = "0.01", Units = "s"))
     float HoldThresholdSeconds = 0.30f;
-    // 训练用星芒消耗速率，后续可直接用实测数值校正。
-    UPROPERTY(EditDefaultsOnly, Category = "Yellow Orb", meta = (ClampMin = "0"))
-    float StarlightDrainPerSecond = 12.f;
+
+    void BeginMarkerTracking();
+    void EndMarkerTracking();
+    void AdvanceHold();
+    void SettleSeparation();
+    void SettleHeavy();
+    void FinishUltimateEffect();
+    void CommitFirstSwitch();
+    bool bFirstSwitch = true;
+    bool bFirstUltimate = true;
+    bool bFirstEnhancedFourth = true;
+    float FormShield = 0.f;
+
+    // 先将两种资源合并到 76 属性，130839 在第 15 帧取值并清空。
+    int64 HeavyInstanceId = 0;
+    bool bHeavySettled = false;
+    bool bHeavyFullStar = false;
+    int32 HeavySpent = 0;
+    int32 PendingAxeUltimateStacks = 0;
+    int32 CastAxeUltimateStacks = 0;
 
     ENanamiWeaponForm WeaponForm = ENanamiWeaponForm::SwordShield;
     void SetResources(float NewStarlight, int32 NewOverload, bool bNewOverloadCharged);
@@ -155,15 +200,18 @@ private:
     bool bHasBlazingEmblem = false;
     FTimerHandle EmblemGrantTimer;
     FTimerHandle EmblemExpiryTimer;
-#if !UE_BUILD_SHIPPING
-    void StudyAdvanceHoldEconomy();
-    bool bStudySourceHold = false;
-    bool bStudyExit = false;
-    bool bStudySettling = false;
-    bool bStudySkipped = false;
-    int32 StudyDebits = 0;
-#endif
-    // 只允许发动盾斧必杀的那个实例在收势时归还剑盾形态。
-    int64 UltimateReturnInstanceId = 0;
+    bool bExitRequested = false;
+    bool bAdvancingHold = false;
+    bool bSkippedWindup = false;
+    bool bSeparated = false;
+    bool bEnhancedSeparation = false;
+    int32 HoldUnits = 0;
+    // 130837 与 130839 共用 Attack51，释放时锁定实际技能，收尾时更新领域。
+    int64 UltimateInstanceId = 0;
+    int32 UltimateSkillId = 0;
+    bool bUltimateEffectApplied = false;
+    bool bBurningField = false;
+    double FieldExpiresAt = 0.0;
+    double EmberExpiresAt = 0.0;
     FTimerHandle HoldTimer;
 };

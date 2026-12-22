@@ -82,9 +82,9 @@ public:
     // 返回当前实例正在播放的段名，供分段表现读取。
     FName GetCurrentActionSection() const;
     float GetActionMontagePosition() const;
-#if !UE_BUILD_SHIPPING
-    FAnimMontageInstance* GetStudyPlaybackInstance() const { return GetPlayingInstance(); }
-#endif
+    bool GetActionSectionRange(FName Section, float& Start, float& End) const;
+    // 仅在指定段内前移，保留本帧已走过的时间。
+    bool AdvanceWithinActionSection(FName Section, float Seconds);
     // 取得本次播放配置指定的收势段。
     FName GetExitSection() const { return ExitSection; }
     // 检查活动实例是否仍处于指定段之前。
