@@ -43,6 +43,7 @@ public:
     UNanamiAbilityWidget(const FObjectInitializer& ObjectInitializer);
 
 protected:
+    virtual void NativeOnInitialized() override;
     // 在本界面内等比排列参考画布，各组保留相对于实际视口的锚点。
     virtual TSharedRef<SWidget> RebuildWidget() override;
     // 视口创建或重新显示界面时绑定本地玩家，并读取当前角色的球状态。
@@ -66,6 +67,8 @@ private:
     void OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event);
     void SyncUltimateCinematic();
     void RefreshHudVisibility();
+    UPROPERTY(Transient)
+    TObjectPtr<UWidget> PlayerLayer;
     FTimerHandle UltimateCinematicTimer;
     int64 UltimateCinematicInstance = 0;
     float UltimateCinematicEndSeconds = 0.f;

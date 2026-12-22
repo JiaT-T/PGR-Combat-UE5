@@ -25,18 +25,22 @@ namespace NanamiStrike
         }
     }
 
-    FDamageModifiers FReceiverStatus::BeforeDamage(int32 Magic, bool bSSS)
+    FDamageModifiers FReceiverStatus::BeforeDamage(int32 Magic, bool bSSS, bool bWeapon)
     {
         // 130822 is a whitelist. Enhanced axe rays benefit from an existing
         // reduction but do not extend it. 190808's extra 8s requires 512326.
+        // 190809..190814 are separate from the two-second hit debuff.
+        // They share the resistance group, so keep the longer live interval.
+        if (bWeapon && Magic == 130894) ThunderSpan = ThunderLeft = 8.;
+        if (bWeapon && Magic == 130893) FireSpan = FireLeft = 8.;
         switch (Magic)
         {
         case 130868: case 130869: case 130870: case 130871:
         case 130884: case 130885: case 130887: case 130889: case 130896:
-            ThunderLeft = ResistDuration;
+            if (ThunderLeft <= ResistDuration) ThunderSpan = ThunderLeft = ResistDuration;
             break;
         case 130891: case 130892: case 130899: case 130890: case 130897:
-            FireLeft = ResistDuration;
+            if (FireLeft <= ResistDuration) FireSpan = FireLeft = ResistDuration;
             break;
         }
         // 100086 / 100087 at Lv.18. Type 71 can benefit from an existing
@@ -69,6 +73,33 @@ namespace NanamiStrike
             Pulse(Count);
         });
         AdvanceTo(Delta);
+    }
+
+    float FUltimateLag::Step(int64 Active, FName Action, float Position, const FVector& Player,
+        const FVector& Receiver, float Radius, float Delta, float MatrixRate)
+    {
+        const int32 Lifetime = Action == TEXT("Attack51") ? 130 : (Action == TEXT("Attack52") ? 110 : 0);
+        if (!Active || !Lifetime || Position < 0.f)
+        {
+            *this = {};
+            return MatrixRate;
+        }
+        if (Cast != Active)
+        {
+            *this = {};
+            Cast = Active;
+            Center = Player;
+        }
+        Left = FMath::Max(0.f, Left - Delta);
+        const int32 Frame = FMath::FloorToInt(Position * 20.f + UE_KINDA_SMALL_NUMBER);
+        if (Frame > Last && Frame < Lifetime)
+        {
+            Last = Frame;
+            if (FVector::DistSquared2D(Center, Receiver) <= FMath::Square(9900. + Radius))
+                Left = .1f;
+        }
+        // A matrix and a time-lag field cannot multiply each other's slow.
+        return IsActive() ? FMath::Min(.01f, MatrixRate) : MatrixRate;
     }
 
     void FUltimateField::Advance(int64 Instance, double Age, TFunctionRef<void(int32)> Pulse)

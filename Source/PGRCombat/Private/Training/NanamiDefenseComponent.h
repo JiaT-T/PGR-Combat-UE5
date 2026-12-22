@@ -24,7 +24,7 @@ public:
     static UNanamiDefenseComponent* Attach(ACharacter& Pawn);
     bool AvoidContact(const AActor* Source);
     void Guarded(bool bShockwave, int32 Added);
-    void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy);
+    void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored);
     void EnterMatrix();
     float GetThreatRate() const;
     float MatrixRemaining() const;

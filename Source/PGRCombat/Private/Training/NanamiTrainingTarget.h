@@ -1,4 +1,5 @@
 #pragma once
+#include "Combat/NanamiProfile.h"
 
 #include "CoreMinimal.h"
 #include "Camera/CameraModifier.h"
@@ -76,7 +77,7 @@ private:
     FVector ImpactCenter = FVector::ZeroVector;
     int32 NextAttack = 1;
     int32 MaxHP = 1000000;
-    static constexpr int32 Attack = 1000;
+    NanamiStrike::FTrainingProfile Profile;
     float Radius = 46.f;
     int32 HP = MaxHP;
     uint32 PlacementSerial = 0;
@@ -121,6 +122,8 @@ private:
     void Contact(const NanamiStrike::FWindow& Window, int32 Frame, int32 Index, const FTransform& Emitter);
     void ReleaseImpact();
     void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied);
+    NanamiStrike::FUltimateLag Lag;
+    float ReceiverRate = 1.f;
     bool bCinematic = false;
     double DefeatedAt = -100.;
     double ReleaseAt = -100.;

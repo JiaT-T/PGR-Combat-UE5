@@ -101,8 +101,7 @@ void UNanamiAbilityWidget::ConfigureStatus()
 {
     using namespace NanamiStatusUI;
     if (ActivePreview || !WidgetTree || !StatusImages.IsEmpty() || StatusTextures.Num() != TextureCount) return;
-    UWidget* Panel = GetWidgetFromName(TEXT("PlayerVitals"));
-    auto* Root = Cast<UCanvasPanel>(Panel ? Panel->GetParent() : WidgetTree->RootWidget.Get());
+    auto* Root = Cast<UCanvasPanel>(WidgetTree->RootWidget.Get());
     if (!Root) return;
     ConfigureEnemy(*Root);
     for (int32 I = 0; I < PartCount; ++I)
@@ -110,6 +109,7 @@ void UNanamiAbilityWidget::ConfigureStatus()
         UImage* Image;
         if (I == GaugeRing) Image = WidgetTree->ConstructWidget<UNanamiAccumulatorRing>();
         else if (I == BurnBegin || I == BurnLoop) Image = WidgetTree->ConstructWidget<UNanamiBurnEffect>();
+        else if (I == ArmorIcon) Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("EnemyArmorAffix"));
         else Image = WidgetTree->ConstructWidget<UImage>();
         Image->SetVisibility(ESlateVisibility::Collapsed);
         Image->SetPixelSnapping(EWidgetPixelSnapping::Disabled);
@@ -163,13 +163,13 @@ void UNanamiAbilityWidget::RefreshStatus()
         Vertical(*StatusImages[Part+1], Time);
         Show(Part+2, Icon, At, FVector2D(45.,45.) * K);
     };
-    Affix(PlayerBack, UltimateEmblemTexture, {102.,94.}, Blazing);
+    if (!UltimateCinematicInstance) Affix(PlayerBack, UltimateEmblemTexture, {102.,94.}, Blazing);
     if (State)
     {
         // NpcAffix priority 50. Preserve insertion order across refreshes,
         // compact on expiration and keep one icon per active reduction group.
         const float Times[] = {float(State->ArmorLeft / State->ArmorDuration),
-            float(State->ThunderLeft / State->ResistDuration), float(State->FireLeft / State->ResistDuration)};
+            float(State->ThunderLeft / State->ThunderSpan), float(State->FireLeft / State->FireSpan)};
         for (const int32 Index : {1, 2, 0})
         {
             if (Times[Index] > 0.f) EnemyAffixes.AddUnique(Index);

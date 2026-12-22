@@ -1,5 +1,6 @@
 #include "Combat/CombatComponent.h"
 #include "NanamiActionAudio.h"
+#include "NanamiProtection.h"
 #include "Training/NanamiDefenseComponent.h"
 #include "Training/GardenerOpponent.h"
 #include "Combat/NanamiFormComponent.h"
@@ -358,6 +359,13 @@ void UCombatComponent::SetLife(float Amount)
     OnLifeChanged.Broadcast();
 }
 
+void UCombatComponent::InitializeTrainingLife(float Maximum)
+{
+    if (!FMath::IsFinite(Maximum) || Maximum <= 0.f) return;
+    TrainingMaxLife = Maximum;
+    SetLife(Maximum);
+}
+
 void UCombatComponent::RestoreLife(float Amount)
 {
     if (FMath::IsFinite(Amount) && Amount > 0.f) SetLife(CurrentLife + Amount);
@@ -436,17 +444,44 @@ void UCombatComponent::OnOwnerDamaged(AActor* DamagedActor, float Damage, const 
     if (DamagedActor != GetOwner() || !FMath::IsFinite(Damage) || Damage <= 0.f || CurrentLife <= 0.f) return;
     auto* Defense = GetOwner()->FindComponentByClass<UNanamiDefenseComponent>();
     if (Defense && Defense->AvoidContact(DamageCauser)) return;
-    if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>())
-    {
-        if (Orbs->TryGuardContact(DamageCauser)) return;
-        if (Orbs->HasCrystalProtection()) Damage *= .5f;
-    }
+    auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>();
+    if (Orbs && Orbs->TryGuardContact(DamageCauser)) return;
     auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+    NanamiProtection::FGuard Guard;
+    if (Form && Motion && ActiveInstanceId)
+    {
+        FName Action = ActiveActionId;
+        float Seconds = Motion->GetActionMontagePosition();
+        if (Action == TEXT("YellowHold"))
+        {
+            // Attack43–48 share a single montage. Every section starts its own
+            // protection window, including a release that jumps straight to 48.
+            Action = Motion->GetCurrentActionSection();
+            float Start, End;
+            if (Motion->GetActionSectionRange(Action, Start, End) && End > Start)
+            {
+                Seconds -= Start;
+                if (Action == TEXT("Attack44") || Action == TEXT("Attack47"))
+                    Seconds *= 1.5f / (End - Start);
+            }
+            else Seconds = -1.f;
+        }
+        Guard = NanamiProtection::Resolve(Action, Seconds, Form->IsEnhancedAxeAction(ActiveInstanceId));
+        if (Guard.bInvincible) return;
+    }
+    // 180840/180841 survive the follow-up for their own 1.2 s. Attribute 32
+    // is additive and applies once, before either shield or life is consumed.
+    if (Orbs && Orbs->HasCrystalProtection())
+    {
+        Guard.bArmored = true;
+        Guard.Reduction += 50;
+    }
+    Damage *= FMath::Max(0, 100 - Guard.Reduction) / 100.f;
     const float Shield = Form ? Form->GetFormShield() : 0.f;
     const float Before = CurrentLife;
     if (Form) Damage = Form->AbsorbFormDamage(Damage);
     SetLife(CurrentLife - Damage);
-    if (Defense) Defense->ReceiveImpact(Before - CurrentLife, Shield, Cast<AGardenerOpponent>(DamageCauser));
+    if (Defense) Defense->ReceiveImpact(Before - CurrentLife, Shield, Cast<AGardenerOpponent>(DamageCauser), Guard.bArmored);
 }
 
 void UCombatComponent::OnOwnerControllerChanged(APawn* Pawn, AController*, AController* NewController)

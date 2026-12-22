@@ -72,6 +72,7 @@ public:
 
     ENanamiRank GetRank() const { return Rank; }
     bool HasSS() const { return Rank >= ENanamiRank::SS; }
+    bool HasWeapon512326() const { return bWeapon512326; }
     bool HasSSS() const { return Rank >= ENanamiRank::SSS; }
 
     bool CanStartAxeHeavy() const;
@@ -223,6 +224,7 @@ private:
     int64 UltimateInstanceId = 0;
     int32 UltimateSkillId = 0;
     bool bUltimateEffectApplied = false;
+    bool bWeapon512326 = false;
     bool bBurningField = false;
     double FieldExpiresAt = 0.0;
     int64 FieldCast = 0;

@@ -14,6 +14,7 @@
 #include "Components/AudioComponent.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/PanelWidget.h"
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Components/CapsuleComponent.h"
@@ -408,6 +409,18 @@ namespace NanamiPresentation
             Check(Label && Label->GetText().ToString() == FString::Printf(TEXT("%d/%d"),
                 FMath::CeilToInt(Combat->GetCurrentLife()), FMath::CeilToInt(Combat->GetMaxLife())), TEXT("Live HP digits"));
         }
+        void CheckPlayerLayer(bool Visible)
+        {
+            Check(Hud->GetVisibility() == (Visible ? ESlateVisibility::SelfHitTestInvisible :
+                ESlateVisibility::HitTestInvisible), TEXT("Cinematic HUD remains visible without accepting pointer input"));
+            for (const TCHAR* Name : {TEXT("PlayerVitals"), TEXT("RuntimeYellowOrbButton"), TEXT("RedOrbStock")})
+            {
+                const UWidget* Part = Hud->GetWidgetFromName(Name);
+                while (Part && Part->GetParent() && Part->GetParent() != Hud->GetRootWidget())
+                    Part = Part->GetParent();
+                Check(Part && Part->IsVisible() == Visible, Name);
+            }
+        }
         void Vitals()
         {
             Do([this]() { FindHud(); });
@@ -476,14 +489,15 @@ namespace NanamiPresentation
             Wait(.56);
             Tap(EKeys::R, TEXT("Attack52"));
             Do([this]() {
-                Check(!Hud->IsVisible() && !Combat->GetUltimateSP(), TEXT("SP spent at cinematic start"));
+                CheckPlayerLayer(false);
+                Check(!Combat->GetUltimateSP(), TEXT("SP spent at cinematic start"));
                 Combat->RestoreLife(Combat->GetMaxLife());
             });
             Frame(.6f, TEXT("hidden"));
             Do([this]() { Motion->StopAction(); });
             Idle();
             Wait(.2);
-            Do([this]() { Check(Hud->IsVisible(), TEXT("HUD restored")); CheckBars(0, 1, 0); });
+            Do([this]() { CheckPlayerLayer(true); CheckBars(0, 1, 0); });
             Shot(TEXT("restored"));
             Wait(.64);
             Do([this]() {
@@ -1156,6 +1170,44 @@ namespace NanamiPresentation
                 TEXT("Live HP bar count"));
         }
 
+        void CinematicHUD()
+        {
+            GardenReady();
+            Do([this]() { FindHud(); });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Idle();
+            for (const bool bAxe : {false, true})
+            {
+                if (bAxe)
+                {
+                    Do([this]() { Form->AddStarlight(100.f); });
+                    Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+                    Idle();
+                }
+                Do([this]() { CheckPlayerLayer(true); Combat->SetUltimateSP(Combat->GetUltimateSPCost()); });
+                Tap(EKeys::R, bAxe ? TEXT("Attack52") : TEXT("Attack51"));
+                Frame(1.8f, bAxe ? TEXT("axe-cinematic") : TEXT("sword-cinematic"));
+                Do([this, bAxe]() {
+                    CheckPlayerLayer(false);
+                    CheckEnemy(true);
+                    const UWidget* Affix = Hud->GetWidgetFromName(TEXT("EnemyArmorAffix"));
+                    Check(Affix && Affix->GetParent() == Hud->GetRootWidget() &&
+                        Affix->IsVisible() == (Target()->GetStatus().ArmorLeft > 0.) &&
+                        (bAxe || Affix->IsVisible()), TEXT("Enemy debuff remains live during the close-up"));
+                    if (bAxe) Motion->StopAction();
+                });
+                if (!bAxe)
+                {
+                    Frame(6.4f, TEXT("sword-recovery"));
+                    Do([this]() { CheckPlayerLayer(true); });
+                }
+                Idle();
+                Wait(.2);
+                Do([this]() { CheckPlayerLayer(true); CheckEnemy(true); });
+            }
+            Shot(TEXT("axe-restored"));
+        }
+
         void EnemyHUD()
         {
             GardenReady();
@@ -1769,6 +1821,7 @@ NANAMI_SHOW_CASE(GardenDodge)
 NANAMI_SHOW_CASE(GardenAir)
 NANAMI_SHOW_CASE(GardenSmash)
 NANAMI_SHOW_CASE(EnemyHUD)
+NANAMI_SHOW_CASE(CinematicHUD)
 NANAMI_SHOW_CASE(GardenDeath)
 NANAMI_SHOW_CASE(GardenRecoil)
 NANAMI_SHOW_CASE(GardenShield)

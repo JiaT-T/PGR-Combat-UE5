@@ -67,6 +67,7 @@ public:
     void ResetTrainingStock();
     float GetMatrixCooldown() const;
     void RefreshMatrixPing();
+    void GrantWeaponUltimateBalls();
 
     // 130810 的格挡窗口只存在于当前一段起手；调用者需提供真实接触来源。
     UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Orbs|Guard")

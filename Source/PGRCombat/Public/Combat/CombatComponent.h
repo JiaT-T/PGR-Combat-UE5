@@ -77,6 +77,7 @@ public:
     float GetMaxLife() const { return FMath::Max(1.f, TrainingMaxLife); }
     UFUNCTION(BlueprintCallable, Category = "Combat|Life")
     void RestoreLife(float Amount);
+    void InitializeTrainingLife(float Maximum);
     FSimpleMulticastDelegate OnLifeChanged;
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST

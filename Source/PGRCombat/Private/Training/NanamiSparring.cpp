@@ -80,7 +80,7 @@ bool ANanamiTrainingTarget::PlaceGardener(const FVector& At)
     Radius = AGardenerOpponent::HurtRadius();
     Gardener = GetWorld()->SpawnActor<AGardenerOpponent>(At + FVector::UpVector * Radius, GetActorRotation(), Params);
     if (!Gardener || !Gardener->Prepare(*Attacker.Get(), *Defense.Get())) return false;
-    MaxHP = 150000;
+    MaxHP = Profile.OpponentLife;
     FParse::Value(FCommandLine::Get(), TEXT("GardenHP="), MaxHP);
     MaxHP = FMath::Clamp(MaxHP, 1, 100000000);
     NextAttack = 1;
@@ -90,11 +90,11 @@ bool ANanamiTrainingTarget::PlaceGardener(const FVector& At)
 void ANanamiTrainingTarget::UpdateOpponent(float Dt)
 {
     if (!IsValid(Gardener)) { Destroy(); return; }
-    const float Step = Dt * Defense->GetThreatRate();
+    const float Step = Dt * ReceiverRate;
     ThreatClock += Step;
     const FName Action = Combat->GetActiveActionId();
     const bool bUltimate = Action == TEXT("Attack51") || Action == TEXT("Attack52");
-    if (!bCinematic) Gardener->Advance(Step, bSparring && HP > 0 && !bUltimate);
+    Gardener->Advance(Step, bSparring && HP > 0 && !bUltimate);
     SetActorLocation(Gardener->Feet());
     WarningLeft = Gardener->WarningLeft();
 }

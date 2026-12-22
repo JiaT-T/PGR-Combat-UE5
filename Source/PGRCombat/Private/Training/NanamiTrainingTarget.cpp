@@ -56,6 +56,7 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
         Defense = UNanamiDefenseComponent::Attach(Player);
         bSparring = FParse::Param(FCommandLine::Get(), TEXT("NanamiSpar"));
     }
+    Profile = NanamiStrike::FTrainingProfile::FromOptions(Form->GetRank());
     Form->OnHoldUnitPaid.AddUObject(this, &ThisClass::AccumulateHeat);
     Status = {};
     FieldHits = BurnHits = 0;
@@ -139,8 +140,13 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
     Section = Combat->GetActiveActionId();
     if (Section == TEXT("YellowHold")) Section = Motion->GetCurrentActionSection();
     Track.Begin(0, GroundPose(Player));
+    Lag = {};
+    ReceiverRate = 1.f;
     bCinematic = false;
-    UE_LOG(LogTemp, Display, TEXT("STRIKE target hp=%d atk=%d pos=%s"), HP, Attack, *Position.ToString());
+    UE_LOG(LogTemp, Display, TEXT("STRIKE target hp=%d atk=%d pos=%s"), HP, FMath::RoundToInt32(Profile.Attack), *Position.ToString());
+    UE_LOG(LogTemp, Display, TEXT("PROFILE hp=%.2f attack=%.2f defense=%.2f incoming=%.5f resistBP=%d reductionBP=%d weapon=%d"),
+        Combat->GetMaxLife(), Profile.Attack, Profile.PlayerDefense, Profile.PhysicalScale(),
+        Profile.ResistBP, Profile.ReductionBP, Form->HasWeapon512326());
 }
 
 void ANanamiTrainingTarget::EndPlay(const EEndPlayReason::Type Reason)
@@ -186,6 +192,11 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         Status.Heat = Inherited;
         return;
     }
+    const bool bHadLag = Lag.IsActive();
+    ReceiverRate = Lag.Step(Combat->GetActiveInstanceId(), Combat->GetActiveActionId(), Motion->GetActionMontagePosition(),
+        Attacker->GetActorLocation(), GetActorLocation(), Radius, DeltaSeconds, Defense.IsValid() ? Defense->GetThreatRate() : 1.f);
+    if (bHadLag != Lag.IsActive())
+        UE_LOG(LogTemp, Display, TEXT("STATUS lag active=%d pos=%.4f rate=%.3f"), Lag.IsActive(), Motion->GetActionMontagePosition(), ReceiverRate);
     AdvanceStatus(DeltaSeconds);
     if (MarkMagic && HP && Now >= DetonateAt) DetonateMark();
     AdvanceStrikes();
@@ -231,6 +242,7 @@ void ANanamiTrainingTarget::AdvanceStrikes()
         const int32 Skill = NanamiStrike::ResolveSkill(Current, Orbs->GetCommittedPings(Active), Form->GetUltimateSkillId());
         const FTransform Pose = GroundPose(*Attacker.Get());
         Track.Begin(Skill, Pose);
+        if (Gardener) Gardener->BeginGather(Skill, Pose);
         // 13081003 / 13081103 at frame zero: a new opener can detonate the old mark.
         if (HP && MarkMagic && (Skill == 130810 || Skill == 130811) &&
             FVector::DistSquared2D(GetActorLocation(), Pose.TransformPosition({200.,0.,0.})) <= FMath::Square(1000.f + Radius))
@@ -246,6 +258,8 @@ void ANanamiTrainingTarget::AdvanceStrikes()
         Time -= Start;
         if (Current == TEXT("Attack44") || Current == TEXT("Attack47")) Time *= 1.5f / (End - Start);
     }
+    if (Gardener && Gardener->AdvanceGather(Time * 20.f, GroundPose(*Attacker.Get())))
+        SetActorLocation(Gardener->Feet());
     Track.Advance(Time * 20.f, GroundPose(*Attacker.Get()), GetActorLocation(), Radius, Form->IsEnhancedAxeAction(Active),
         [this](const NanamiStrike::FWindow& W, int32 Frame, int32 Index, const FTransform& Emitter)
         {
@@ -253,8 +267,17 @@ void ANanamiTrainingTarget::AdvanceStrikes()
         });
 }
 
-void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& W, int32 Frame, int32 Index, const FTransform& Emitter)
+void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32 Frame, int32 Index, const FTransform& Emitter)
 {
+    // 190823/190824 read 13081016 on the launcher. Select the actual
+    // level-18 Magic row before running modifiers, ignition or feedback.
+    auto W = Original;
+    if (W.Skill == 130837 && W.Magic == 130889) W.Magic = 180846;
+    if (Form->HasWeapon512326() && (W.Magic == 130889 || W.Magic == 130890 || W.Magic == 180846))
+    {
+        W.Magic = W.Magic == 130890 ? 130897 : (W.Skill == 130837 ? 180847 : 130896);
+        W.Ratio = 88889;
+    }
     // The S/SS/SSS axe bonus belongs only to the additional ray, never to the normal strike.
     const bool bOrdinaryAxe = W.Skill >= 130853 && W.Skill <= 130856 && !W.IsExtra();
     const int32 BurnStacks = Status.Heat.Stacks();
@@ -265,11 +288,11 @@ void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& W, int32 Frame,
     TGuardValue<int32> ScopedMissile(CurrentMissile, W.Missile);
     TGuardValue<FVector> Forward(ImpactForward, Emitter.GetUnitAxis(EAxis::X));
     TGuardValue<FVector> CenterPoint(ImpactCenter, Emitter.TransformPosition(FVector(W.Offset,0.,0.)));
-    const int32 Landed = FMath::RoundToInt(UGameplayStatics::ApplyDamage(Receiver, W.Damage(Attack, Bonus, Mods.Shred, Mods.Armor),
+    const int32 Landed = FMath::RoundToInt(UGameplayStatics::ApplyDamage(Receiver, W.Damage(Profile.Attack, Bonus, Mods.Shred, Mods.Armor, Profile.ResistBP, Profile.ReductionBP),
         Player->GetController(), bResolvingMark ? Receiver : Player, UDamageType::StaticClass()));
     if (Landed <= 0) return;
     // The conversion follows the hit in each missile's magic list, even on a kill.
-    if (W.Magic == 130890) Status.Heat.Ignite();
+    if (W.Magic == 130890 || W.Magic == 130897) Status.Heat.Ignite();
     if (HP && (W.Missile == 13081102 || W.Missile == 13081002))
     {
         MarkSource = Instance;
@@ -343,7 +366,7 @@ void ANanamiTrainingTarget::AdvanceStatus(float DeltaSeconds)
         const double Step = At - Cursor;
         Cursor = At;
         if (!HP || Step <= 0.) return;
-        Status.Advance(Step * (bCinematic ? .01 : 1.), [this](int32 BurnStacks)
+        Status.Advance(Step * ReceiverRate, [this](int32 BurnStacks)
         {
             if (HP) ApplyPeriodic(200213, BurnStacks * 3000, ++BurnHits);
         });
@@ -363,10 +386,10 @@ void ANanamiTrainingTarget::AdvanceStatus(float DeltaSeconds)
 
 void ANanamiTrainingTarget::ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordinal)
 {
-    const auto Mods = Status.BeforeDamage(Magic, Form->HasSSS());
+    const auto Mods = Status.BeforeDamage(Magic, Form->HasSSS(), Form->HasWeapon512326());
     NanamiStrike::FWindow Pulse{};
     Pulse.Ratio = Ratio;
-    const int32 Amount = Pulse.Damage(Attack, 0, Mods.Shred, Mods.Armor);
+    const int32 Amount = Pulse.Damage(Profile.Attack, 0, Mods.Shred, Mods.Armor, Profile.ResistBP, Profile.ReductionBP);
     // Route through the same HP/death path. A periodic effect is not a player
     // strike and cannot grant SP, ping, interrupt, shake, freeze or replay sound.
     AActor* Receiver = Gardener ? static_cast<AActor*>(Gardener.Get()) : this;

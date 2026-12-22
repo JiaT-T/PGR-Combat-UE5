@@ -224,7 +224,7 @@ bool UNanamiDefenseComponent::HasReactionClip() const
     return Anim && Reaction && Anim->Montage_IsPlaying(Reaction);
 }
 
-void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy)
+void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored)
 {
     const float Shield = Form->GetFormShield();
     const bool bBreak = PriorShield > 0.f && Shield <= 0.f;
@@ -233,8 +233,9 @@ void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGard
     const auto* Incoming = Enemy ? Enemy->IncomingBlow() : nullptr;
     if (Incoming) Enemy->ConfirmImpact();
     const bool bHeavy = bBreak || (Incoming ? Incoming->Type == 5 : Lost >= .25f * Combat->GetMaxLife());
-    // Shield-only hits keep the current action. Full-playback attacks keep their armour.
-    if (bDefeated || (Lost > 0.f && !Combat->IsActionLocked()))
+    // Armour allows damage and shield breaks, but not stagger, push or launch.
+    // A lethal hit always takes priority, even during a protected action.
+    if (bDefeated || (Lost > 0.f && !bArmored && !Combat->IsActionLocked()))
     {
         PushSeconds = PushAge = 0.f;
         if (Incoming && !bDefeated)

@@ -13,6 +13,7 @@
 #include "Tests/AutomationCommon.h"
 #include "Camera/TrainingPlayerController.h"
 #include "Training/NanamiTrainingTarget.h"
+#include "Training/GardenerOpponent.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "UnrealClient.h"
@@ -37,6 +38,7 @@ namespace NanamiCycle
         bool bDown = false;
         bool bFailed = false;
         int64 PreviousId = 0;
+        int32 PreCastStock = 0;
         FString Proof;
         int32 VideoFrame = 0;
         bool bSequence = false;
@@ -174,8 +176,13 @@ namespace NanamiCycle
         {
             const bool IsAxe = Skill == 130836;
             const bool Burn = Skill == 130839;
+            if (Form->HasWeapon512326())
+                Do([this]() { PreCastStock = Balls().RedStock + Balls().BlueStock; });
             Tap(EKeys::R, IsAxe ? TEXT("Attack52") : TEXT("Attack51"));
             Do([this, Skill, ExpectedStar, ExpectedBonus, Burn]() {
+                if (Form->HasWeapon512326())
+                    Check(Balls().RedStock + Balls().BlueStock == FMath::Min(16, PreCastStock + 2),
+                        TEXT("Weapon award is applied once per cast"));
                 const int32 Count = Burn && Target() ? Target()->GetStatus().Heat.Stacks() : 0;
                 const int32 Bonus = Burn && !Target() ? 0 : ExpectedBonus;
                 Check(Form->GetUltimateSkillId() == Skill && !SP() && Star() == ExpectedStar && Form->GetResourceBonusPercent(Id(), Count) == Bonus
@@ -211,9 +218,23 @@ namespace NanamiCycle
             Four(0, 0);
             Do([this]() { Check(SP() == 34 && !Star() && Charge() == 300, TEXT("Second rotation without one-shot awards")); });
         }
-        void BurnCast()
+        void BurnCast(bool bFar = false)
         {
             Fund();
+            if (bFar)
+            {
+                // Place the opponent outside the damaging cylinder but inside
+                // 13083111, then leave all subsequent displacement to combat.
+                Do([this]() {
+                    auto* Enemy = Target() ? Target()->GetGardener() : nullptr;
+                    if (!IsValid(Enemy)) { Check(false, TEXT("Gather requires a gardener")); return; }
+                    FVector Spot = Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * 1160.
+                        + Pawn->GetActorRightVector() * 240.;
+                    Spot.Z = Enemy->GetActorLocation().Z;
+                    Enemy->SetActorLocation(Spot);
+                });
+                Delay(.8);
+            }
             Hold(EKeys::Three, TEXT("YellowHold"));
             Do([this]() { Check(SP() == 39 && Star() == 100 && Axe(), TEXT("Hold switch")); });
             Steps.Add([this, Middle = false, Second = false, Pressed = false, Last = 0]() mutable {
@@ -271,12 +292,20 @@ namespace NanamiCycle
                 if (Hits < 0) { Hits = Target()->GetHitCount(); Lost = Target()->GetLostHealth(); }
                 if (bBurn && !Proof.IsEmpty() && !bSequence)
                 {
-                    static constexpr double Times[] = { .06, .25, 1.2, 9.6, 10.1 };
-                    static const TCHAR* const Labels[] = { TEXT("release"), TEXT("flame"), TEXT("loop"), TEXT("last"), TEXT("off") };
+                    // Field onset is frame 125. Missile 13083916 keeps
+                    // refreshing lag until frame 129, delaying the tenth pulse.
+                    static constexpr double Times[] = { .06, .35, 1.2, 9.6, 10.1, 10.4 };
+                    static const TCHAR* const Labels[] = { TEXT("release"), TEXT("flame"), TEXT("loop"), TEXT("last"), TEXT("tail"), TEXT("off") };
                     if (BurnShot < UE_ARRAY_COUNT(Times) && Age() >= Times[BurnShot])
                     {
                         const auto& Heat = Target()->GetStatus().Heat;
-                        Check(Heat.IsBurning() == (BurnShot < 4), TEXT("Burn FX interval"));
+                        Check(Heat.IsBurning() == (BurnShot < 5), TEXT("Burn FX interval"));
+                        if (BurnShot == 4)
+                            Check(Target()->GetBurnHits() == 9 && Heat.Remaining() > 0.f && Heat.Remaining() < .03f,
+                                TEXT("Nine pulses, residual lag before expiry"));
+                        if (BurnShot == 5)
+                            Check(Target()->GetBurnHits() == 10 && Heat.Remaining() == 0.f && !Heat.Stacks(),
+                                TEXT("Final pulse clears accumulation and FX"));
                         Capture(Labels[BurnShot++]);
                     }
                 }
@@ -284,8 +313,14 @@ namespace NanamiCycle
                 {
                     Shot = true;
                     Capture(TEXT("mid"));
-                    Check(!Target()->GetStatus().ThunderLeft && !Target()->GetStatus().FireLeft &&
-                        Target()->GetStatus().ArmorLeft > 0.f, TEXT("Field refreshes class skill only"));
+                    const auto& Live = Target()->GetStatus();
+                    if (Form->HasWeapon512326())
+                        Check((bBurn ? Live.FireLeft : Live.ThunderLeft) > 6.9 &&
+                            !(bBurn ? Live.ThunderLeft : Live.FireLeft) && Live.ArmorLeft > 0.,
+                            TEXT("Weapon refreshes only the field element"));
+                    else
+                        Check(!Live.ThunderLeft && !Live.FireLeft && Live.ArmorLeft > 0.,
+                            TEXT("Field refreshes class skill only"));
                 }
                 if (Age() < 12.15) return false;
                 const auto& S = Target()->GetStatus();
@@ -298,13 +333,24 @@ namespace NanamiCycle
             });
             Delay(4.5);
             Do([this]() {
-                Check(!Target()->GetStatus().ArmorLeft && !Form->HasEmberEmblem(), TEXT("All effects expired"));
+                const auto& S = Target()->GetStatus();
+                Check(!S.ArmorLeft && !Form->HasEmberEmblem(), TEXT("Class skill and emblem expired"));
+                Check(bool(S.FireLeft || S.ThunderLeft) == Form->HasWeapon512326(), TEXT("Weapon tail isolated"));
                 Capture(TEXT("clean"));
             });
+            if (Form->HasWeapon512326())
+            {
+                Delay(3.5);
+                Do([this]() {
+                    Check(!Target()->GetStatus().FireLeft && !Target()->GetStatus().ThunderLeft,
+                        TEXT("Weapon resistance expires after final field pulse"));
+                });
+            }
             Delay(.2);
         }
         void StatusThunder() { bWatchRoute = true; ThunderCast(); }
         void StatusBurn() { bWatchRoute = true; BurnCast(); }
+        void GatherBurn() { bWatchRoute = true; BurnCast(true); }
 
         // Preset-only fixtures. Test a short hold and a deliberately out-of-range receiver.
         void ShortHold(bool bMiss)
@@ -656,6 +702,7 @@ namespace NanamiCycle
 NANAMI_CYCLE_CASE(Thunder)
 NANAMI_CYCLE_CASE(Burn)
 NANAMI_CYCLE_CASE(StatusBurn)
+NANAMI_CYCLE_CASE(GatherBurn)
 NANAMI_CYCLE_CASE(StatusThunder)
 NANAMI_CYCLE_CASE(StatusPartial)
 NANAMI_CYCLE_CASE(StatusMiss)

@@ -76,8 +76,10 @@ bool AGardenerOpponent::Prepare(ACharacter& InPlayer, UNanamiDefenseComponent& I
     Player = &InPlayer;
     Defense = &InDefense;
     GroundZ = GetActorLocation().Z;
-    FParse::Value(FCommandLine::Get(), TEXT("GardenAttack="), Power);
-    Power = FMath::Clamp(Power, 1, 1000000);
+    const auto& Stats = CastChecked<ANanamiTrainingTarget>(GetOwner())->Profile;
+    int32 OverridePower = 0;
+    Power = FParse::Value(FCommandLine::Get(), TEXT("GardenAttack="), OverridePower)
+        ? double(FMath::Clamp(OverridePower, 1, 1000000)) : Stats.OpponentAttack;
     // Playback, cues, active frames and movement use the same clock. Never also
     // enable the separate 30 fps branch preview in the plug-in.
     SetActorTickEnabled(false);
@@ -89,7 +91,7 @@ bool AGardenerOpponent::Prepare(ACharacter& InPlayer, UNanamiDefenseComponent& I
     Effects->Watch(this, true);
     PlayPhase(EPhase::Idle, TEXT("Stand2"));
     UE_LOG(LogTemp, Display, TEXT("GARDEN ready power=%d clips=%d radius=%.0f height=%.1f attack01=%.3f"),
-        Power, Clips.Num(), BodyRadius, Body->GetSkeletalMeshAsset()->GetBounds().BoxExtent.Z*2., Clips.FindChecked(TEXT("Attack01"))->GetPlayLength());
+        FMath::RoundToInt32(Power), Clips.Num(), BodyRadius, Body->GetSkeletalMeshAsset()->GetBounds().BoxExtent.Z*2., Clips.FindChecked(TEXT("Attack01"))->GetPlayLength());
     return true;
 }
 
@@ -237,7 +239,8 @@ void AGardenerOpponent::Strike(const NanamiStrike::FWindow& W)
     ++ContactsSent;
     TGuardValue<const NanamiStrike::FWindow*> Scoped(Dispatch, &W);
     bConnected = false;
-    const int32 Amount = FMath::Max(1, W.Damage(Power, 0));
+    const double DefenseScale = CastChecked<ANanamiTrainingTarget>(GetOwner())->Profile.PhysicalScale();
+    const int32 Amount = FMath::Max(1, W.Damage(Power * DefenseScale, 0));
     UGameplayStatics::ApplyDamage(Player.Get(), Amount, GetController(), this, UDamageType::StaticClass());
     if (bConnected && IsValid(this))
     {
@@ -258,6 +261,28 @@ void AGardenerOpponent::Shift(const FVector& Delta)
         const FVector Slide = FVector::VectorPlaneProject(Delta, Contact.Normal.GetSafeNormal2D());
         AddActorWorldOffset(Slide * (1. - Contact.Time), true);
     }
+}
+
+void AGardenerOpponent::BeginGather(int32 Skill, const FTransform& Origin)
+{
+    Gather.Begin(Skill, Origin);
+}
+
+bool AGardenerOpponent::AdvanceGather(float Frame, const FTransform& PoseTransform)
+{
+    const bool bEligible = !bPausedForCamera && !bDead && Phase != EPhase::Dead && ProtectedFor <= 0.f
+        && Player.IsValid() && Defense.IsValid() && !Defense->IsDefeated();
+    const FVector BeforeGather = GetActorLocation();
+    Gather.Advance(Frame, PoseTransform, HurtRadius(), bEligible,
+        [this]() { return GetActorLocation(); },
+        [this](const FVector& Delta, int32 Missile, int32 Pulse)
+        {
+            const FVector Before = GetActorLocation();
+            Shift(Delta);
+            UE_LOG(LogTemp, Verbose, TEXT("GATHER missile=%d pulse=%d requested=%.2f moved=%.2f"),
+                Missile, Pulse, Delta.Size2D(), FVector::Dist2D(Before, GetActorLocation()));
+        });
+    return !GetActorLocation().Equals(BeforeGather, UE_SMALL_NUMBER);
 }
 
 void AGardenerOpponent::StepAttack(float Dt)
@@ -421,7 +446,9 @@ void AGardenerOpponent::StepReaction(float Dt)
 
 void AGardenerOpponent::Advance(float Seconds, bool bAutomatic)
 {
-    if (bPausedForCamera || !Player.IsValid() || !Defense.IsValid() || Seconds <= 0.f) return;
+    // Visibility is independent of 190873. Reactions and protection continue
+    // under the receiver clock even while the cinematic hides the mesh.
+    if (!Player.IsValid() || !Defense.IsValid() || Seconds <= 0.f) return;
     // Subdivide hitches so a short-lived contact and the apex of a launch cannot be skipped.
     while (Seconds > UE_SMALL_NUMBER)
     {

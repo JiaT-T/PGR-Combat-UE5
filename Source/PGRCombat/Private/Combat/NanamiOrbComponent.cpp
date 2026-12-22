@@ -92,6 +92,24 @@ void UNanamiOrbComponent::AddBalls(ENanamiOrbColor Color, int32 Count)
     Stock += FMath::Clamp(Count, 0, Space);
 }
 
+// 512326 -> 13081016. The two passes of 64910 each compare the
+// current remainders again, so the second award can change color.
+void UNanamiOrbComponent::GrantWeaponUltimateBalls()
+{
+    const int32 Before = OrbState.RedStock + OrbState.BlueStock;
+    for (int32 I = 0; I < 2 && OrbState.RedStock + OrbState.BlueStock < MaxStock; ++I)
+    {
+        const int32 Red = OrbState.RedStock % 3;
+        const int32 Blue = OrbState.BlueStock % 3;
+        AddBalls(Red == Blue ? RandomColor() :
+            (Red > Blue ? ENanamiOrbColor::Red : ENanamiOrbColor::Blue), 1);
+    }
+    if (Before != OrbState.RedStock + OrbState.BlueStock)
+        OnOrbStateChanged.Broadcast(OrbState);
+    UE_LOG(LogNanamiOrbs, Display, TEXT("Weapon balls before=%d red=%d blue=%d"),
+        Before, OrbState.RedStock, OrbState.BlueStock);
+}
+
 void UNanamiOrbComponent::RegisterBasicHit()
 {
     // 100051/1142、100052/1171、1174。多段命中只更新最近命中时间，不能重启 1.5 秒计时。

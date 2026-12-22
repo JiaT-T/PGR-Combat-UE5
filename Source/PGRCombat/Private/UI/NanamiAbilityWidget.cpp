@@ -96,6 +96,21 @@ namespace
 
 }
 
+void UNanamiAbilityWidget::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+    if (!WidgetTree || !WidgetTree->RootWidget || IsDesignTime()) return;
+
+    // 原版双必杀只收起玩家层。保留蓝图控件和槽位，顶栏与玩家层共享 DPI 画布。
+    PlayerLayer = WidgetTree->RootWidget;
+    auto* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>();
+    Canvas->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    WidgetTree->RootWidget = Canvas;
+    auto* LayerSlot = Canvas->AddChildToCanvas(PlayerLayer);
+    LayerSlot->SetAnchors(FAnchors(0.f, 0.f, 1.f, 1.f));
+    LayerSlot->SetOffsets(FMargin(0.f));
+}
+
 // 让子画布占满物理视口，窄屏下等比缩小后仍然可以贴近四个边缘。
 TSharedRef<SWidget> UNanamiAbilityWidget::RebuildWidget()
 {
@@ -325,8 +340,9 @@ void UNanamiAbilityWidget::BindUltimateSource(UCombatComponent* Source)
 
 void UNanamiAbilityWidget::RefreshHudVisibility()
 {
-    const bool bShowHud = OrbSource.IsValid() && UltimateCinematicInstance == 0;
-    if (bShowHud && GetVisibility() == ESlateVisibility::Collapsed)
+    const bool bShowPlayer = OrbSource.IsValid() && UltimateCinematicInstance == 0;
+    UWidget* Controls = PlayerLayer ? PlayerLayer.Get() : this;
+    if (bShowPlayer && Controls->GetVisibility() == ESlateVisibility::Collapsed)
     {
         Vitals = {};
         // 播片期间可能已扣能或切回剑盾，恢复首帧按角色当前状态显示。
@@ -336,8 +352,13 @@ void UNanamiAbilityWidget::RefreshHudVisibility()
         }
         RefreshUltimateAppearance();
     }
-    if (!bShowHud && FormSource.IsValid()) FormSource->CancelHudYellow();
-    SetVisibility(bShowHud ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (!bShowPlayer && FormSource.IsValid()) FormSource->CancelHudYellow();
+    Controls->SetVisibility(bShowPlayer ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (PlayerLayer)
+    {
+        // 顶栏的血量和状态仍随战斗时钟刷新，演出期间整个 HUD 都不接收指针。
+        SetVisibility(bShowPlayer ? ESlateVisibility::SelfHitTestInvisible : DisplayWhen(OrbSource.IsValid()));
+    }
 }
 
 void UNanamiAbilityWidget::OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event)
@@ -453,16 +474,19 @@ void UNanamiAbilityWidget::RefreshUltimateAppearance()
 // 响应一次真实按钮点击。只有战斗组件成功起播后才会改变 SP。
 void UNanamiAbilityWidget::OnYellowOrbPressed()
 {
+    if (UltimateCinematicInstance) return;
     if (UNanamiFormComponent* Form = FormSource.Get()) Form->PressYellow(true);
 }
 
 void UNanamiAbilityWidget::OnYellowOrbReleased()
 {
+    if (UltimateCinematicInstance) return;
     if (UNanamiFormComponent* Form = FormSource.Get()) Form->ReleaseYellow(true);
 }
 
 void UNanamiAbilityWidget::OnUltimateClicked()
 {
+    if (UltimateCinematicInstance) return;
     if (UCombatComponent* Combat = UltimateSource.Get(); Combat && Combat->HasUltimateSP())
     {
         Combat->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed);

@@ -38,11 +38,15 @@ namespace NanamiStrike
         return DX * DX + DY * DY <= FMath::Square(Radius);
     }
 
-    int32 FWindow::Damage(int32 Attack, int32 BonusPercent, int32 Shred, int32 Armor) const
+    int32 FWindow::Damage(double Attack, int32 BonusPercent, int32 Shred, int32 Armor,
+        int32 ResistBP, int32 ReductionBP) const
     {
-        // Zero-defence training profile. Round once per actual contact.
-        const double Scaled = double(Attack) * Ratio * (100 + BonusPercent) * (100 + Shred) * (100 + Armor);
-        return FMath::RoundToInt32(Scaled / 10000000000.);
+        // Attribute 32 and elemental resistance are distinct. Apply the debuff
+        // to its own attribute before multiplying. Retain sub-percent growth.
+        const int32 Element = FMath::Max(0, 10000 - ResistBP + 100 * Shred);
+        const int32 Taken = FMath::Max(0, 10000 - ReductionBP + 100 * Armor);
+        const double Scaled = Attack * Ratio * (100 + BonusPercent) * Element * Taken / 1.e14;
+        return FMath::RoundToInt32(FMath::Min(Scaled, double(MAX_int32)));
     }
 
     void FTrack::Begin(int32 Skill, const FTransform& Origin)

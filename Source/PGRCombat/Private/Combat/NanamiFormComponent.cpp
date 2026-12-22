@@ -1,4 +1,5 @@
 #include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiProfile.h"
 
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiActionAudio.h"
@@ -72,6 +73,7 @@ void UNanamiFormComponent::BeginPlay()
     Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
 #if !UE_BUILD_SHIPPING
     bUseTrainingPreset = FParse::Param(FCommandLine::Get(), TEXT("NanamiTrainingPreset"));
+    bWeapon512326 = FParse::Param(FCommandLine::Get(), TEXT("NanamiWeapon512326"));
     FString Preset;
     if (FParse::Value(FCommandLine::Get(), TEXT("NanamiRank="), Preset))
     {
@@ -79,6 +81,8 @@ void UNanamiFormComponent::BeginPlay()
         if (Preset.Equals(TEXT("SS"), ESearchCase::IgnoreCase)) Rank = ENanamiRank::SS;
         if (Preset.Equals(TEXT("SSS"), ESearchCase::IgnoreCase)) Rank = ENanamiRank::SSS;
     }
+    if (Combat)
+        Combat->InitializeTrainingLife(float(NanamiStrike::FTrainingProfile::FromOptions(Rank).PlayerLife));
 #endif
     SetResources(bUseTrainingPreset ? InitialStarlight : 0.f, 0, false);
     UE_LOG(LogTemp, Display, TEXT("Nanami entry rank=%s star=%.1f training=%d"),
@@ -528,7 +532,11 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
             PendingAxeUltimateStacks = 0;
             // 190800 恢复下次分离资格。180858 的 100 星芒只在本次入场首次成功必杀时结算。
             bSeparationRewardReady = true;
-            if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>()) Orbs->RefreshMatrixPing();
+            if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>())
+            {
+                Orbs->RefreshMatrixPing();
+                if (bWeapon512326) Orbs->GrantWeaponUltimateBalls();
+            }
             BeginMarkerTracking();
             if (HasSSS() && bFirstUltimate)
             {

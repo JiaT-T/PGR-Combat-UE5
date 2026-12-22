@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GardenerChargePawn.h"
 #include "Combat/NanamiStrike.h"
+#include "Training/NanamiGather.h"
 #include "GardenerOpponent.generated.h"
 
 class ANanamiTrainingTarget;
@@ -37,6 +38,8 @@ public:
     bool Prepare(ACharacter& Player, UNanamiDefenseComponent& Defense);
     bool RequestAttack(int32 Slot);
     void Advance(float Seconds, bool bAutomatic);
+    void BeginGather(int32 Skill, const FTransform& Origin);
+    bool AdvanceGather(float Frame, const FTransform& PoseTransform);
     void CancelAttack();
     void SetPresentationPaused(bool bHide);
     float WarningLeft() const;
@@ -95,9 +98,11 @@ private:
     float Age = 0.f, Duration = 0.f;
     float Height = 0.f, StartHeight = 0.f, GroundZ = 0.f;
     float ProtectedFor = 0.f;
+    GardenerCombat::FGatherTrack Gather;
     FVector Away = FVector::ZeroVector;
     const GardenerCombat::FBlow* Reaction = nullptr;
-    int32 Slot = 0, Power = 2500, ContactsSent = 0;
+    int32 Slot = 0, ContactsSent = 0;
+    double Power = 2500.;
     const NanamiStrike::FWindow* Dispatch = nullptr;
     bool bConnected = false;
     bool bPausedForCamera = false;
