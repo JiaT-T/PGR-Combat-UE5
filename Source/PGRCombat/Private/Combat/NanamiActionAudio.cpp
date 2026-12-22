@@ -144,7 +144,7 @@ namespace
 
     #undef ZH_CLIP
 
-    const FRoute Enhanced[] = {
+    const FRoute EnhancedAxeAudioRoutes[] = {
         {TEXT("Attack61"), TEXT("AM_EquippedAttack61"), 130853, 0.f, TEXT("EffectSpawn:13085310"), 15024013, 24},
         {TEXT("Attack62"), TEXT("AM_EquippedAttack62"), 130854, 0.f, TEXT("EffectSpawn:13085413"), 15024014, 25},
         {TEXT("Attack63"), TEXT("AM_EquippedAttack63"), 130855, 0.f, TEXT("EffectSpawn:13085511"), 15024015, 26},
@@ -331,7 +331,7 @@ TSharedPtr<FNanamiActionSounds> NanamiActionAudio::Prepare(AActor& Owner)
         if (FPackageName::DoesPackageExist(Path.GetLongPackageName())) Paths.AddUnique(MoveTemp(Path));
     };
     for (const FRoute& Route : Routes) Reserve(Route);
-    for (const FRoute& Route : Enhanced) Reserve(Route);
+    for (const FRoute& Route : EnhancedAxeAudioRoutes) Reserve(Route);
     if (!Paths.IsEmpty())
     {
         // Holding the UObject alone still leaves a cold streaming chunk on the first play.
@@ -357,7 +357,7 @@ void NanamiActionAudio::OnEnhancedAxeEffect(AActor& Owner, FName ActionId, const
     const int32 Index = ActionId == TEXT("Attack61") ? 0 : ActionId == TEXT("Attack62") ? 1 :
         ActionId == TEXT("Attack63") ? 2 : ActionId == TEXT("Attack64") ? 3 : INDEX_NONE;
     if (Index == INDEX_NONE || Clip != (Index == 3 ? FString(TEXT("Attack64")) : ActionId.ToString() + TEXT("_Ex"))) return;
-    const FRoute& Extra = Enhanced[Index];
+    const FRoute& Extra = EnhancedAxeAudioRoutes[Index];
     APGRCombatCharacter* Character = GetAudioPlayer(Owner);
     if (!Character) return;
     UCombatComponent* Combat = Owner.FindComponentByClass<UCombatComponent>();
