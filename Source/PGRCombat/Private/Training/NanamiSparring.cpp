@@ -94,14 +94,7 @@ void ANanamiTrainingTarget::UpdateOpponent(float Dt)
     ThreatClock += Step;
     const FName Action = Combat->GetActiveActionId();
     const bool bUltimate = Action == TEXT("Attack51") || Action == TEXT("Attack52");
-    if (!bCinematic) Gardener->Advance(Step);
+    if (!bCinematic) Gardener->Advance(Step, bSparring && HP > 0 && !bUltimate);
     SetActorLocation(Gardener->Feet());
     WarningLeft = Gardener->WarningLeft();
-    // Controlled training cadence only. No target selection, chase or player auto-facing.
-    if (bUltimate || !Gardener->IsReady()) NextWarning = ThreatClock + 1.25f;
-    else if (HP && bSparring && ThreatClock >= NextWarning)
-    {
-        QueuePulse();
-        NextWarning = ThreatClock + 1.25f;
-    }
 }

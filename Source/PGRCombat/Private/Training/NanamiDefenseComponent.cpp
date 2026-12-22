@@ -27,6 +27,15 @@ UNanamiDefenseComponent::UNanamiDefenseComponent()
         TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/Layer1/Death.Death"));
     SwordDeath = Sword.Object;
     AxeDeath = Axe.Object;
+    // r5yongyechaomd010031 BaseLayer / Layer1, A017/019/022 and A061/063/066.
+    for (const TCHAR* Layer : {TEXT("BaseLayer"), TEXT("Layer1")})
+        for (const TCHAR* Name : {TEXT("Behitfly"), TEXT("Falldown"), TEXT("Standup")})
+        {
+            const FString Path = FString::Printf(TEXT("/Game/Characters/Nanami/Startrail/Animation/Sequences/%s/%s.%s"),
+                Layer, Name, Name);
+            ConstructorHelpers::FObjectFinder<UAnimSequence> Clip(*Path);
+            LaunchClips.Add(Clip.Object);
+        }
 }
 
 UNanamiDefenseComponent* UNanamiDefenseComponent::Attach(ACharacter& Pawn)
@@ -51,6 +60,7 @@ void UNanamiDefenseComponent::BeginPlay()
 
 void UNanamiDefenseComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
+    EndLaunch();
     ReleasePause();
     RestoreWeapons();
     Super::EndPlay(Reason);
@@ -136,14 +146,48 @@ void UNanamiDefenseComponent::RestoreWeapons()
     HiddenWeapons.Reset();
 }
 
-void UNanamiDefenseComponent::PlayReaction(bool bDeath, bool bHeavy, float HitDuration)
+void UNanamiDefenseComponent::EndLaunch()
 {
+    if (Launch == ELaunch::Air && IsValid(Player) && Player->GetCharacterMovement())
+        Player->GetCharacterMovement()->GravityScale = GravityBeforeLaunch;
+    Launch = ELaunch::None;
+}
+
+void UNanamiDefenseComponent::PlayLaunchStage(ELaunch Next)
+{
+    Launch = Next;
+    const int32 Offset = Next == ELaunch::Air ? 0 : Next == ELaunch::Landing ? 1 : 2;
+    auto* Sequence = LaunchClips[LaunchSet + Offset].Get();
+    auto* Anim = Player->GetMesh()->GetAnimInstance();
+    Reaction = Anim && Sequence ? Anim->PlaySlotAnimationAsDynamicMontage(Sequence,
+        TEXT("DefaultSlot"), .055f, .10f, 1.f, 1) : nullptr;
+    RecoverAt = GetWorld()->GetTimeSeconds() + (Sequence ? Sequence->GetPlayLength() : 0.f);
+    UE_LOG(LogTemp, Display, TEXT("DEFENSE launch clip=%s valid=%d axe=%d z=%.2f"),
+        *GetNameSafe(Sequence), !!Reaction, LaunchSet != 0, Player->GetActorLocation().Z);
+}
+
+void UNanamiDefenseComponent::PlayReaction(bool bDeath, bool bHeavy, float HitDuration, float Rise)
+{
+    EndLaunch();
     Combat->StartHitReaction();
     Player->ConsumeMovementInputVector();
     Player->GetCharacterMovement()->StopMovementImmediately();
     ReleasePause();
     const bool bAxe = Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe;
     auto* Anim = Player->GetMesh()->GetAnimInstance();
+    if (Rise > 0.f && !bDeath)
+    {
+        // Let character movement sweep the real capsule, including ceilings and
+        // the actual floor. Restore its gravity on landing, interruption or teardown.
+        auto* Movement = Player->GetCharacterMovement();
+        GravityBeforeLaunch = Movement->GravityScale;
+        Movement->GravityScale = GardenerCombat::RiseGravity / FMath::Max(1.f, -GetWorld()->GetGravityZ());
+        Movement->SetMovementMode(MOVE_Falling);
+        Movement->Velocity.Z = Rise;
+        LaunchSet = bAxe ? 3 : 0;
+        PlayLaunchStage(ELaunch::Air);
+        return;
+    }
     UAnimSequence* Sequence = bDeath ? (bAxe ? AxeDeath.Get() : SwordDeath.Get()) :
         Clips[(bAxe ? 2 : 0) + (bHeavy ? 1 : 0)].Get();
     // Death has no equipment tracks. Hide only the previously visible weapon
@@ -200,7 +244,8 @@ void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGard
             PushAccel = Incoming->Accel;
             PushSeconds = Incoming->MoveSeconds;
         }
-        PlayReaction(bDefeated, bHeavy, Incoming ? Incoming->Stun : 0.f);
+        PlayReaction(bDefeated, bHeavy, Incoming ? Incoming->Stun : 0.f,
+            Incoming && Incoming->Type == 3 ? Incoming->Rise : 0.f);
     }
     UE_LOG(LogTemp, Display, TEXT("DEFENSE impact lost=%.2f absorbed=%.2f shield=%.2f broken=%d life=%.2f death=%d"),
         Lost, PriorShield - Shield, Shield, bBreak, Combat->GetCurrentLife(), bDefeated);
@@ -232,7 +277,26 @@ void UNanamiDefenseComponent::TickComponent(float DeltaTime, ELevelTick Type, FA
         Player->AddActorWorldOffset(PushDirection * (At(PushAge + DeltaTime) - At(PushAge)), true);
         PushAge += DeltaTime;
     }
+    if (Launch == ELaunch::Air)
+    {
+        auto* Movement = Player->GetCharacterMovement();
+        if (Movement->IsFalling())
+        {
+            if (Movement->Velocity.Z <= 0.f)
+                Movement->GravityScale = GardenerCombat::FallGravity / FMath::Max(1.f, -GetWorld()->GetGravityZ());
+            return;
+        }
+        EndLaunch();
+        PlayLaunchStage(ELaunch::Landing);
+        return;
+    }
     if (RecoverAt < 0. || Now < RecoverAt) return;
+    if (Launch == ELaunch::Landing)
+    {
+        PlayLaunchStage(ELaunch::Rising);
+        return;
+    }
+    EndLaunch();
     if (bDefeated) ResetPlayer();
     else
     {

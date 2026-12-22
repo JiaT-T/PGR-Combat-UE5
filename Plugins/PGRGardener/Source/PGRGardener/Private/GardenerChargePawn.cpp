@@ -70,3 +70,45 @@ void AGardenerChargePawn::ExecuteTypedHelperTree(){
 }
 
 FNativeChargeHook AGardenerChargePawn::NativeChargeHook;
+
+bool AGardenerChargePawn::ReadBaseMove(int32 Candidate, int32& Skill, float& RangeCm, float& Cooldown, bool& Outside) const
+{
+    const FBase* Row = Base.Find(Candidate);
+    if (!bReady || !Row) return false;
+    Skill = Row->Skill;
+    RangeCm = Row->Radius * 100.;
+    Cooldown = Row->Timer;
+    Outside = Row->Outside;
+    return true;
+}
+
+int32 AGardenerChargePawn::ResolveCharge(int32 Helper, bool HasTarget, bool Idle, bool TimedOut,
+    bool InFront, bool InRange, bool Blocked)
+{
+    if (!ActiveTreeRules || bDead) return 0;
+    // Only a confirmed hit grants the caster operation on missile 90210601.
+    if (Helper == 730010 && Behaviors.Contains(730009) && bCastDamageMissile)
+        Magic(730010);
+    if (!Behaviors.Contains(Helper)) return 0;
+
+    // ChargeRules.json slots 0..8. The caller evaluates after a positive time step.
+    const int32 Bits = 1 | (HasTarget << 1) | (Idle << 2) | (1 << 3) | (TimedOut << 4)
+        | (InFront << 5) | (InRange << 6) | ((!Idle) << 7) | (Blocked << 8);
+    const FGardenChargeStep Step = ActiveTreeRules->Evaluate(Helper, 0x1ff, Bits);
+    return Step.State == 1 ? Step.Cast : 0;
+}
+
+void AGardenerChargePawn::ClearCharge()
+{
+    // ReturnToStand only resets animation events. Drop the transient helpers even
+    // when interruption prevents 07/08 from applying the usual final operations.
+    if (Buffs.Contains(902118)) Magic(902119);
+    for (int32 Id : {730008, 730009, 730010, 730011, 730012, 902118, 902119})
+    {
+        RemoveBuff(Id);
+        TraceHelperStart.Remove(Id);
+    }
+    bCastDamageMissile = false;
+    EmittedAt.Reset();
+    Seen.Reset();
+}

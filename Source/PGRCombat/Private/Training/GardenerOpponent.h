@@ -18,6 +18,9 @@ namespace GardenerCombat
         float Speed, Accel, AirSpeed, AirAccel, Rise, Fall, ResetHeight;
     };
 
+    constexpr float RiseGravity = 1500.f;
+    constexpr float FallGravity = 3000.f;
+
     // Integrate until the movement window closes or the velocity reaches zero.
     float Travel(float Speed, float Accel, float Seconds, float Age);
     const FBlow* Lookup(int32 Missile);
@@ -33,7 +36,7 @@ public:
     AGardenerOpponent();
     bool Prepare(ACharacter& Player, UNanamiDefenseComponent& Defense);
     bool RequestAttack(int32 Slot);
-    void Advance(float Seconds);
+    void Advance(float Seconds, bool bAutomatic);
     void CancelAttack();
     void SetPresentationPaused(bool bHide);
     float WarningLeft() const;
@@ -53,11 +56,36 @@ private:
     void PlayPhase(EPhase Phase, FName Clip, float Duration = 0.f);
     void React(const GardenerCombat::FBlow* Blow, bool bKilled);
     void StepReaction(float Dt);
+    struct FCandidate
+    {
+        int32 Index = 0;
+        float Range = 0.f, Cooldown = 0.f;
+        double ReadyAt = 0.;
+        bool bOutside = false;
+    };
+    bool PrepareBrain();
+    void Pursue(float Dt);
+    void Locomotion(FName Clip);
+    void TurnTowardPlayer(float Degrees);
+    bool PathBlocked(FVector Delta) const;
+    void Reposition(float Dt, float Distance);
+    double MoveUntil = 0.;
+    int32 LastBand = INDEX_NONE, Direction = INDEX_NONE;
+    bool StartMove(int32 Index);
+    bool Loops() const;
+    bool Rush(float Distance);
     void StepAttack(float Dt);
+    TArray<FCandidate, TInlineAllocator<5>> Candidates;
+    FRandomStream Decisions;
+    double BattleTime = 0., NextChoice = 0., ReadyAt = 0., RunCheck = 0.;
+    bool bRunning = false;
     void Strike(const NanamiStrike::FWindow& Window);
     void Shift(const FVector& Delta);
     void Land();
+    void SetPose(FName Clip);
     void SamplePose();
+    float StrideCm = 0.f, StridePhase = 0.f;
+    FVector MeshOrigin = FVector::ZeroVector;
 
     UPROPERTY() TObjectPtr<UCapsuleComponent> Hull;
     TWeakObjectPtr<ACharacter> Player;

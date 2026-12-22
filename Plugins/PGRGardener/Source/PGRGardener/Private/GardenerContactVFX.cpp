@@ -87,16 +87,23 @@ void UGardenerHitFxRelay::EndPlay(const EEndPlayReason::Type Reason)
  Pool.Reset();
  Super::EndPlay(Reason);
 }
-void UGardenerHitFxRelay::Watch(AGardenerChargePawn* S){
+void UGardenerHitFxRelay::Watch(AGardenerChargePawn* S, bool bUseBoundProjectiles){
+ bBoundProjectiles = bUseBoundProjectiles;
  if(!S)return;S->OnConfirmedContact.AddDynamic(this,&UGardenerHitFxRelay::OnOriginalHit);FActorSpawnParameters SP;SP.Owner=S;SP.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
- TArray<int32>Ids{902101,902102,902103,902103,902103,902104,902106};if(FParse::Param(FCommandLine::Get(),TEXT("GardenerOriginalWarning"))){Ids.Add(-1827111596);S->OnOriginalCue.AddDynamic(this,&UGardenerHitFxRelay::OnSourceWarning);}
+ TArray<int32>Ids{902101,902102,902103,902103,902103,902104,902106};if(bBoundProjectiles || FParse::Param(FCommandLine::Get(),TEXT("GardenerOriginalWarning"))){Ids.Add(-1827111596);S->OnOriginalCue.AddDynamic(this,&UGardenerHitFxRelay::OnSourceWarning);}
  for(int id:Ids){auto*Fx=GetWorld()->SpawnActor<AGardenerContactReplay>(AGardenerContactReplay::StaticClass(),S->GetActorLocation(),FRotator::ZeroRotator,SP);if(Fx&&Fx->Open(id)){Fx->bPooled=true;Fx->bRunning=false;Pool.Add(Fx);}else if(Fx)Fx->Destroy();}
 #if WITH_EDITOR
  if(FApp::CanEverRender()){UMaterialInterface::SubmitRemainingJobsForWorld(GetWorld());FAssetCompilingManager::Get().FinishAllCompilation();FlushRenderingCommands();}
 #endif
  UE_LOG(LogTemp,Display,TEXT("GD_HITFX_READY pooled=%d"),Pool.Num());
 }
-void UGardenerHitFxRelay::OnOriginalHit(int32 S,int32 M,int32 St,int32 Type,AActor*T){Present(S,M,St,Type,T,{});}
+void UGardenerHitFxRelay::OnOriginalHit(int32 S,int32 M,int32 St,int32 Type,AActor*T){
+ // 90210401 is bound to its launcher with no local yaw. Free projectiles still
+ // require an explicit orientation and never infer it from the victim.
+ TOptional<FQuat> Direction;
+ if (bBoundProjectiles && M == 90210401 && GetOwner()) Direction = GetOwner()->GetActorQuat();
+ Present(S, M, St, Type, T, Direction);
+}
 bool UGardenerHitFxRelay::Present(int32 S,int32 M,int32 St,int32 Type,AActor*T,const TOptional<FQuat>& Rot){
  auto Reject=[&](const TCHAR* Why){Rejected++;UE_LOG(LogTemp,Display,TEXT("GD_HITFX_REJECT skill=%d missile=%d why=%s"),S,M,Why);return false;};
  if(!Row(S,M,St,Type))return Reject(TEXT("source_tuple"));auto*Victim=Cast<ACharacter>(T);if(!Victim||Victim==GetOwner())return Reject(TEXT("recipient"));

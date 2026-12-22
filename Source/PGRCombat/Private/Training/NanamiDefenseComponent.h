@@ -36,7 +36,14 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn) override;
 
 private:
-    void PlayReaction(bool bDeath, bool bHeavy, float HitDuration);
+    void PlayReaction(bool bDeath, bool bHeavy, float HitDuration, float Rise);
+    enum class ELaunch : uint8 { None, Air, Landing, Rising };
+    void EndLaunch();
+    void PlayLaunchStage(ELaunch Next);
+    ELaunch Launch = ELaunch::None;
+    float GravityBeforeLaunch = 1.f;
+    int32 LaunchSet = 0;
+    UPROPERTY() TArray<TObjectPtr<UAnimSequence>> LaunchClips;
     void ReleasePause();
     void RestoreWeapons();
     TArray<FIntPoint> HiddenWeapons;

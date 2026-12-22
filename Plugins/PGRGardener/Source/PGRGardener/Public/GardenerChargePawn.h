@@ -38,6 +38,12 @@ public:
  UPROPERTY(BlueprintAssignable,Category="Source Gardener") FGardenerVisualRequest OnOriginalVisualRequested;
 public:
  bool ArmEvidenceTree();bool SupplySourceHelperPredicates(int32 Instance,int32 Known,int32 Values);int32 OriginalTreeDispatches=0,LastHelperId=0,LastHelperState=-1,LastSuccessfulHelper=0;FString LastSourceCmds;
+protected:
+ // Externally timed combat uses the same manifest and helper graph as the preview.
+ bool ReadBaseMove(int32 Candidate, int32& Skill, float& RangeCm, float& Cooldown, bool& Outside) const;
+ int32 ResolveCharge(int32 Helper, bool HasTarget, bool Idle, bool TimedOut, bool InFront, bool InRange, bool Blocked);
+ void ClearCharge();
+
 private:
  UPROPERTY() TObjectPtr<UGardenerChargeRules> ActiveTreeRules;int32 ObservedMask=0,ObservedBits=0;TMap<int32,double> TraceHelperStart;void ExecuteTypedHelperTree();
 

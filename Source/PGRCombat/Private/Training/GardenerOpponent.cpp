@@ -20,7 +20,7 @@ namespace GardenerCombat
         int32 Skill, WarnAt, Frames;
         float TurnRate, TurnSeconds;
         int32 MoveAt;
-        float Speed, MoveSeconds;
+        float Speed, MoveSeconds, Accel = 0.f;
     };
 
 #include "Training/GardenerRules.inl"
@@ -56,7 +56,6 @@ AGardenerOpponent::AGardenerOpponent()
     Hull->SetCanEverAffectNavigation(false);
     SetRootComponent(Hull);
     Body->SetupAttachment(Hull);
-    Body->SetRelativeLocation(FVector(0., 0., -BodyRadius));
     Body->SetRelativeScale3D(FVector(ModelScale));
     Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Body->SetCanEverAffectNavigation(false);
@@ -73,6 +72,7 @@ bool AGardenerOpponent::Prepare(ACharacter& InPlayer, UNanamiDefenseComponent& I
     if (!Body->GetSkeletalMeshAsset() || Clips.Num() != 26) return false;
     for (const auto& Clip : Clips)
         if (!Clip.Value || Clip.Value->GetSkeleton() != Body->GetSkeletalMeshAsset()->GetSkeleton()) return false;
+    if (!PrepareBrain()) return false;
     Player = &InPlayer;
     Defense = &InDefense;
     GroundZ = GetActorLocation().Z;
@@ -86,21 +86,66 @@ bool AGardenerOpponent::Prepare(ACharacter& InPlayer, UNanamiDefenseComponent& I
     Body->AddTickPrerequisiteActor(GetOwner());
     auto* Effects = NewObject<UGardenerHitFxRelay>(this);
     Effects->RegisterComponent();
-    Effects->Watch(this);
+    Effects->Watch(this, true);
     PlayPhase(EPhase::Idle, TEXT("Stand2"));
     UE_LOG(LogTemp, Display, TEXT("GARDEN ready power=%d clips=%d radius=%.0f height=%.1f attack01=%.3f"),
         Power, Clips.Num(), BodyRadius, Body->GetSkeletalMeshAsset()->GetBounds().BoxExtent.Z*2., Clips.FindChecked(TEXT("Attack01"))->GetPlayLength());
     return true;
 }
 
+bool AGardenerOpponent::Loops() const
+{
+    return Phase == EPhase::Idle || ActiveOriginalSkill == 902106 || ActiveOriginalSkill == 902109;
+}
+
+void AGardenerOpponent::SetPose(FName Clip)
+{
+    // SourceToolPose was baked in mesh component space. Invert the original
+    // prefab-to-component transform (HitPoseTimes / Motion20) at the body, so
+    // weapons and the leader-pose outline share the hull's +X forward and +Z up.
+    static const FQuat ComponentToActor = FRotationMatrix::MakeFromXZ(
+        FVector(.261589673, -.910529185, .320167841),
+        FVector(-.087049949, .308109623, .947359893)).ToQuat().Inverse();
+    const FVector OriginInMesh(7.46658151, -26.24388092, -4.91954171);
+
+    // Me1YuandingMd000001, measured from support-foot travel in one full
+    // cycle at native scale. The two strafe clips have diagonal authored steps.
+    struct FGait { FName Clip; float CycleCm, Yaw; };
+    static const FGait Gaits[] = {
+        {TEXT("Walk"),     157.73f,   0.f},
+        {TEXT("Walkb"),    162.18f,   0.f},
+        {TEXT("Walkl"),    169.51f, -34.62f},
+        {TEXT("Walkr"),    173.63f,  37.89f},
+        {TEXT("Run"),      247.42f,   0.f},
+        {TEXT("Attack06"), 446.84f,   0.f}
+    };
+    const bool bBack = Clip == TEXT("Walkb");
+    if (StrideCm <= 0.f || Pose == TEXT("Attack06") || Clip == TEXT("Attack06"))
+        StridePhase = 0.f;
+    else if ((Pose == TEXT("Walkb")) != bBack)
+        StridePhase = 1.f - StridePhase; // Same planted foot on direction reversal.
+    StrideCm = 0.f;
+    FQuat Rotation = ComponentToActor;
+    for (const FGait& Gait : Gaits)
+    {
+        if (Gait.Clip != Clip) continue;
+        StrideCm = Gait.CycleCm * ModelScale;
+        Rotation = FRotator(0., Gait.Yaw, 0.).Quaternion() * ComponentToActor;
+        break;
+    }
+    MeshOrigin = -FVector::UpVector * BodyRadius - Rotation.RotateVector(OriginInMesh * ModelScale);
+    Body->SetRelativeLocationAndRotation(MeshOrigin, Rotation);
+    Pose = Clip;
+}
+
 void AGardenerOpponent::PlayPhase(EPhase Next, FName Clip, float Seconds)
 {
     Phase = Next;
-    Pose = Clip;
+    SetPose(Clip);
     Age = 0.f;
     UAnimSequence* Sequence = Clips.FindChecked(Clip);
     Duration = Seconds > 0.f ? Seconds : Sequence->GetPlayLength();
-    Body->PlayAnimation(Sequence, Next == EPhase::Idle);
+    Body->PlayAnimation(Sequence, Loops());
     Body->SetPosition(0.f, false);
     UE_LOG(LogTemp, Display, TEXT("GARDEN phase=%s seconds=%.3f at=%s"), *Pose.ToString(), Duration, *Feet().ToString());
 }
@@ -109,7 +154,19 @@ void AGardenerOpponent::SamplePose()
 {
     const float Length = Clips.FindChecked(Pose)->GetPlayLength();
     float At = Age;
-    if (Phase == EPhase::Idle && Length > 0.f) At = FMath::Fmod(At, Length);
+    if (StrideCm > 0.f) At = StridePhase * Length;
+    else if (Loops() && Length > 0.f) At = FMath::Fmod(At, Length);
+    if (ActiveOriginalSkill == 902105) At = Length * Age / Duration;
+    if (ActiveOriginalSkill == 902107)
+    {
+        // Attack07 ends in Stand2 translated by 1.5 m. The capsule already
+        // carries the brake motion. Remove this second displacement before
+        // returning to the idle origin, preserving the authored lean.
+        const auto& Brake = Moves[Slot];
+        const float Alpha = Travel(Brake.Speed, Brake.Accel, Brake.MoveSeconds, Age) /
+            Travel(Brake.Speed, Brake.Accel, Brake.MoveSeconds, Duration);
+        Body->SetRelativeLocation(MeshOrigin - FVector::ForwardVector * (150.f * ModelScale * Alpha));
+    }
     // Keep the authored rate on attacks. For a reaction window sample through
     // recovery so a short stun cannot jump straight from a bent pose to idle.
     if (Phase == EPhase::Stun) At *= Length / Duration;
@@ -125,7 +182,10 @@ void AGardenerOpponent::SetPresentationPaused(bool bHide)
 
 void AGardenerOpponent::CancelAttack()
 {
+    if (Phase == EPhase::Idle) Locomotion(TEXT("Stand2"));
     if (Phase != EPhase::Attack) return;
+    if (ActiveOriginalSkill >= 902105) ClearCharge();
+    Hull->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
     ReturnToStand();
     Sent.Reset();
     PlayPhase(EPhase::Idle, TEXT("Stand2"));
@@ -134,14 +194,22 @@ void AGardenerOpponent::CancelAttack()
 bool AGardenerOpponent::RequestAttack(int32 Index)
 {
     if (!IsReady() || !Player.IsValid() || !Defense.IsValid() || Defense->IsDefeated() ||
-        Index < 1 || Index > UE_ARRAY_COUNT(Moves)) return false;
-    Slot = Index - 1;
-    const auto& Move = Moves[Slot];
+        Index < 1 || Index > 5) return false;
+    return StartMove(Index);
+}
+
+bool AGardenerOpponent::StartMove(int32 Index)
+{
+    if (Index < 1 || Index > UE_ARRAY_COUNT(Moves)) return false;
+    const auto& Move = Moves[Index - 1];
     if (!BeginConfirmedSkill(Move.Skill)) return false;
-    Pose = *FString::Printf(TEXT("Attack%02d"), Index);
+    if (ActiveOriginalSkill != 902106) Hull->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+    Slot = Index - 1;
+    SetPose(Index == 9 ? FName(TEXT("Stun")) : FName(*FString::Printf(TEXT("Attack%02d"), Index)));
     Phase = EPhase::Attack;
     Age = 0.f;
     Duration = Move.Frames / Hz;
+    bConnected = false;
     Sent.Reset();
     UE_LOG(LogTemp, Display, TEXT("GARDEN attack skill=%d length=%.2f"), Move.Skill, Duration);
     return true;
@@ -150,6 +218,7 @@ bool AGardenerOpponent::RequestAttack(int32 Index)
 float AGardenerOpponent::WarningLeft() const
 {
     if (Phase != EPhase::Attack) return 0.f;
+    if (ActiveOriginalSkill == 902105) return FMath::Max(0.f, Duration - Age);
     for (const auto& W : EnemyWindows)
         if (W.Skill == ActiveOriginalSkill && !Sent.Contains(W.Missile) && W.Start > Age * Hz)
             return W.Start / Hz - Age;
@@ -197,13 +266,15 @@ void AGardenerOpponent::StepAttack(float Dt)
     const float Prior = Age;
     Age += Dt;
     const float Turn = FMath::Max(0.f, FMath::Min(Age, Move.TurnSeconds) - Prior);
-    if (Turn > 0.f)
+    TurnTowardPlayer(Turn * Move.TurnRate);
+    const auto TravelAt = [&](float At)
     {
-        const float Aim = (Player->GetActorLocation() - GetActorLocation()).Rotation().Yaw;
-        SetActorRotation(FRotator(0., FMath::FixedTurn(float(GetActorRotation().Yaw), Aim, Turn * Move.TurnRate), 0.));
-    }
-    const auto TravelAt = [&](float At) { return Move.Speed * FMath::Clamp(At - Move.MoveAt / Hz, 0.f, Move.MoveSeconds); };
-    Shift(GetActorForwardVector() * (TravelAt(Age) - TravelAt(Prior)));
+        return Travel(Move.Speed, Move.Accel, Move.MoveSeconds, At - Move.MoveAt / Hz);
+    };
+    const float Distance = TravelAt(Age) - TravelAt(Prior);
+    const bool bRush = Move.Skill == 902106;
+    const bool bBlocked = bRush && Rush(Distance);
+    if (!bRush) Shift(GetActorForwardVector() * Distance);
     const int32 Frame = FMath::FloorToInt(Age * Hz + .0001f);
     AdvanceSourceFrame(Frame);
     for (const auto& W : EnemyWindows)
@@ -214,7 +285,35 @@ void AGardenerOpponent::StepAttack(float Dt)
         if (W.Contains(Origin, Player->GetActorLocation(), PlayerRadius)) Strike(W);
         if (Defense->IsDefeated()) break;
     }
-    if (Age >= Duration || Defense->IsDefeated()) CancelAttack();
+    if (Defense->IsDefeated())
+    {
+        CancelAttack();
+        return;
+    }
+
+    // The manifest helpers run on this same 20 Hz timeline. 06 loops visually,
+    // but frame zero, its 3-second missile and the frame-60 cue only fire once.
+    const bool bFinished = Frame >= Move.Frames;
+    int32 Next = 0;
+    if (Move.Skill == 902105 && bFinished)
+        Next = ResolveCharge(730008, true, true, false, false, false, false);
+    else if (bRush)
+    {
+        const FVector To = Player->GetActorLocation() - GetActorLocation();
+        const bool bFront = FVector::DotProduct(GetActorForwardVector(), To) >= 0.;
+        const bool bClose = To.SizeSquared2D() <= 500. * 500.;
+        Next = ResolveCharge(bConnected ? 730010 : 730009, true, false, bFinished, bFront, bClose, bBlocked);
+    }
+    else if (Move.Skill == 902108 && Behaviors.Contains(730011))
+        Next = ResolveCharge(730011, true, false, false, false, false, false);
+
+    if (Next)
+    {
+        UE_LOG(LogTemp, Display, TEXT("GARDEN branch from=%d to=%d t=%.3f hit=%d wall=%d"),
+            Move.Skill, Next, Age, bConnected, bBlocked);
+        if (!StartMove(Next - 902100)) CancelAttack();
+    }
+    else if (bFinished) CancelAttack();
 }
 
 float AGardenerOpponent::TakeDamage(float Amount, const FDamageEvent& Event, AController* Source, AActor* Causer)
@@ -232,6 +331,7 @@ void AGardenerOpponent::React(const FBlow* B, bool bKilled)
 {
     if (bKilled)
     {
+        if (ActiveOriginalSkill >= 902105) ClearCharge();
         SupplyResolvedDeath();
         Hull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Reaction = nullptr;
@@ -254,8 +354,7 @@ void AGardenerOpponent::React(const FBlow* B, bool bKilled)
     if (Phase == EPhase::Attack)
     {
         UE_LOG(LogTemp, Display, TEXT("GARDEN interrupted skill=%d at=%.3f"), ActiveOriginalSkill, Age);
-        ReturnToStand();
-        Sent.Reset();
+        CancelAttack();
     }
     Reaction = B;
     ProtectedFor = B->Protection;
@@ -319,7 +418,7 @@ void AGardenerOpponent::StepReaction(float Dt)
     else if (Phase == EPhase::Dead && Age >= HideDelay && !IsHidden()) SetActorHiddenInGame(true);
 }
 
-void AGardenerOpponent::Advance(float Seconds)
+void AGardenerOpponent::Advance(float Seconds, bool bAutomatic)
 {
     if (bPausedForCamera || !Player.IsValid() || !Defense.IsValid() || Seconds <= 0.f) return;
     // Subdivide hitches so a short-lived contact and the apex of a launch cannot be skipped.
@@ -327,8 +426,15 @@ void AGardenerOpponent::Advance(float Seconds)
     {
         const float Dt = FMath::Min(Seconds, 1.f / 60.f);
         ProtectedFor = FMath::Max(0.f, ProtectedFor - Dt);
+        if (bAutomatic) BattleTime += Dt;
+        const FVector Before = GetActorLocation();
+        if (Phase == EPhase::Idle && bAutomatic && !Defense->IsDefeated()) Pursue(Dt);
         if (Phase == EPhase::Attack) StepAttack(Dt);
         else StepReaction(Dt);
+        // Only the visual cycle follows swept displacement. The attack age,
+        // cooldowns and the one-shot missile still use the 20 Hz source clock.
+        if (StrideCm > 0.f)
+            StridePhase = FMath::Fmod(StridePhase + float(FVector::Dist2D(Before, GetActorLocation())) / StrideCm, 1.f);
         Seconds -= Dt;
     }
     SamplePose();

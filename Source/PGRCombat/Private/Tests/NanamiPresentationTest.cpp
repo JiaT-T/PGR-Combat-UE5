@@ -16,6 +16,7 @@
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -701,6 +702,280 @@ namespace NanamiPresentation
         void GardenReady()
         {
             Steps.Add([this]() { return Garden() && Garden()->IsReady() && !Combat->IsReacting(); });
+        }
+
+        // Arrange starting geometry without changing the player or camera rotation.
+        void GardenAt(float Range, float OffsetYaw = 0.f, float Bearing = 0.f)
+        {
+            GardenReady();
+            Do([this, Range, OffsetYaw, Bearing]() {
+                const FVector Lane = Pawn->GetActorForwardVector().RotateAngleAxis(Bearing, FVector::UpVector);
+                const FVector At = Pawn->GetActorLocation() + Lane * Range;
+                Garden()->SetActorLocation(FVector(At.X, At.Y, Garden()->GetActorLocation().Z));
+                Garden()->SetActorRotation((-Lane).Rotation() + FRotator(0., OffsetYaw, 0.));
+                Target()->SetSparring(true);
+            });
+        }
+
+        // Observe the final evaluated skeleton, not just the collision hull.
+        void ObserveGardenMovement()
+        {
+            CheckView = [this, LastPose=FName(), Prev=FVector::ZeroVector, Plant=FVector::ZeroVector,
+                Support=0]() mutable {
+                const auto* Enemy = Garden();
+                if (!Enemy) return;
+                auto* Mesh = Enemy->Body.Get();
+                const FName Pose = Enemy->GetPhaseName();
+                const FVector Here = Enemy->Feet();
+                const FVector Hips = Mesh->GetSocketLocation(TEXT("Bip001Pelvis"));
+                const FVector Saw = Mesh->GetSocketLocation(TEXT("Chilun"));
+                const FVector Left = Mesh->GetSocketLocation(TEXT("Bip001LFoot"));
+                const FVector Right = Mesh->GetSocketLocation(TEXT("Bip001RFoot"));
+                const float Time = Mesh->GetPosition();
+                if (Pose == LastPose && Pose == TEXT("Attack06") && FVector::Dist2D(Here, Prev)>1.)
+                {
+                    const double Dot = FVector::DotProduct((Here-Prev).GetSafeNormal2D(), (Saw-Hips).GetSafeNormal2D());
+                    if (Dot < .96) Check(false, TEXT("Saw must point along rush travel"));
+                }
+                // Mid-stance intervals of the forward cycle, away from heel lift.
+                const int32 Foot = Pose != TEXT("Walk") ? 0 :
+                    (Time>.08f && Time<.44f ? 1 : Time>.75f && Time<1.11f ? 2 : 0);
+                if (Foot)
+                {
+                    const FVector At = Foot==1 ? Left : Right;
+                    if (Foot!=Support) Plant=At;
+                    if (FVector::Dist2D(At,Plant)>6.) Check(false, TEXT("Planted foot slid during pursuit"));
+                }
+                UE_LOG(LogTemp, Verbose, TEXT("GARDEN motion %s %.5f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f"),
+                    *Pose.ToString(), Time, Here.X,Here.Y, Hips.X,Hips.Y, Saw.X,Saw.Y,
+                    Left.X,Left.Y,Left.Z-Here.Z, Right.X,Right.Y,Right.Z-Here.Z);
+                Support = Foot;
+                LastPose = Pose;
+                Prev = Here;
+            };
+        }
+
+        void GardenSkill(int32 Skill)
+        {
+            Steps.Add([this, Skill]() { return Garden()->ActiveOriginalSkill == Skill; });
+        }
+
+        void GardenPursuit()
+        {
+            GardenAt(565.f, 170.f);
+            Wait(.8);
+            Do([this]() {
+                const double D = FVector::Dist2D(Garden()->Feet(), Pawn->GetActorLocation());
+                Check(Garden()->GetPhaseName()==TEXT("Walk") && D<530. && D>455. && !Garden()->GetContactCount(),
+                    TEXT("Turned and closed at walk speed without hitting at range"));
+            });
+            Shot(TEXT("walk"));
+            Steps.Add([this]() { return Garden()->ActiveOriginalSkill != 0; });
+            Do([this]() {
+                const int32 Skill = Garden()->ActiveOriginalSkill;
+                Check(Skill>=902101 && Skill<=902104 && FVector::Dist2D(Garden()->Feet(), Pawn->GetActorLocation())<=301.,
+                    TEXT("Selected melee only after reaching its range"));
+            });
+            Steps.Add([this]() { return Garden()->GetContactCount() > 0; });
+            Do([this]() { Target()->SetSparring(false); });
+            GardenReady();
+            GardenAt(860.f);
+            GardenSkill(902105);
+            Wait(.57);
+            Shot(TEXT("windup"));
+            GardenSkill(902106);
+            Wait(.32);
+            Shot(TEXT("rush"));
+            GardenSkill(902107);
+            Shot(TEXT("contact"));
+            Do([this]() {
+                Check(Garden()->GetContactCount()==2 && Garden()->Behaviors.IsEmpty() &&
+                    !Garden()->Buffs.Contains(902118), TEXT("One confirmed rush hit consumed the helper and trail"));
+            });
+            Steps.Add([this]() { return Garden()->IsReady(); });
+            Do([this]() {
+                Check(Garden()->Buffs.IsEmpty() && Garden()->GetContactCount()==2,
+                    TEXT("All temporary charge state released"));
+                Target()->SetSparring(false);
+            });
+        }
+
+        void GardenRush()
+        {
+            const auto Floor = MakeShared<FVector2D>();
+            Do([this, Floor]() {
+                *Floor = FVector2D(Pawn->GetActorLocation().Z, Pawn->GetCharacterMovement()->GravityScale);
+            });
+            GardenAt(920.f);
+            GardenSkill(902105);
+            Wait(.52);
+            Shot(TEXT("windup"));
+            GardenSkill(902106);
+            Wait(.45);
+            Shot(TEXT("moving"));
+            GardenSkill(902107);
+            Shot(TEXT("hit"));
+            Do([this]() {
+                Check(Combat->GetCurrentLife()==Combat->GetMaxLife()-925.f && Garden()->GetContactCount()==1 &&
+                    Combat->IsReacting(), TEXT("37 percent charge paid once through player defense"));
+            });
+            Wait(.22);
+            Do([this, Floor]() {
+                Check(Pawn->GetCharacterMovement()->IsFalling() && Pawn->GetActorLocation().Z > Floor->X + 50.,
+                    TEXT("Charge launches the capsule above the floor"));
+            });
+            Shot(TEXT("air"));
+            Steps.Add([this]() { return Garden()->IsReady(); });
+            Do([this]() { Target()->SetSparring(false); });
+            GardenReady();
+            Do([this, Floor]() {
+                Check(Pawn->GetCharacterMovement()->IsMovingOnGround() &&
+                    FMath::IsNearlyEqual(float(Floor->Y), Pawn->GetCharacterMovement()->GravityScale),
+                    TEXT("Original landing and recovery restore normal gravity"));
+                Check(Garden()->GetContactCount()==1 && Garden()->Buffs.IsEmpty(), TEXT("No duplicate receipt after looping"));
+                // Challenge the 20-second gate by opening the same lane again.
+                Garden()->AddActorWorldOffset(Pawn->GetActorForwardVector()*960.);
+                Target()->SetSparring(true);
+            });
+            Wait(2.4);
+            Do([this]() {
+                Check(Garden()->GetPhaseName()==TEXT("Walk") && !Garden()->ActiveOriginalSkill,
+                    TEXT("Charge cooldown forces pursuit"));
+                Key(EKeys::U,true); Key(EKeys::U,false);
+            });
+            Steps.Add([this, From=FVector::ZeroVector]() mutable {
+                if (From.IsZero()) From=Garden()->Feet();
+                if (Age()<.5) return false;
+                Check(!Target()->IsSparring() && From.Equals(Garden()->Feet(),.1) &&
+                    Garden()->GetPhaseName()==TEXT("Stand2"), TEXT("U stops autonomous motion"));
+                return true;
+            });
+        }
+
+        void GardenBase()
+        {
+            // The default EXB spawn faces a perimeter wall 10 m ahead.
+            Do([this]() { Pawn->AddActorWorldOffset(-Pawn->GetActorForwardVector()*700., true); });
+            ObserveGardenMovement();
+            GardenAt(1480.f);
+            Wait(5.3);
+            Do([this]() {
+                Check(Garden()->GetPhaseName()==TEXT("Run") && !Garden()->GetContactCount(),
+                    TEXT("92210 closed charge slot and picked up speed after five seconds"));
+            });
+            Shot(TEXT("running"));
+            Steps.Add([this]() { return Garden()->ActiveOriginalSkill != 0; });
+            Do([this]() {
+                Check(Garden()->ActiveOriginalSkill>=902101 && Garden()->ActiveOriginalSkill<=902103,
+                    TEXT("922100 only admits the three basic skills"));
+            });
+        }
+
+        void GardenWall()
+        {
+            GardenAt(940.f);
+            GardenSkill(902105);
+            // Query-only blocker, spawned AFTER commitment. No visible test geometry.
+            Do([this]() {
+                UBoxComponent* Blocker = NewObject<UBoxComponent>(Target());
+                Blocker->InitBoxExtent(FVector(40., 260., 200.));
+                Blocker->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+                Blocker->SetCollisionObjectType(ECC_WorldStatic);
+                Blocker->SetCollisionResponseToAllChannels(ECR_Block);
+                Blocker->SetWorldLocationAndRotation(Pawn->GetActorLocation()+Pawn->GetActorForwardVector()*460., Pawn->GetActorRotation());
+                Blocker->RegisterComponent();
+            });
+            GardenSkill(902108);
+            Shot(TEXT("impact"));
+            GardenSkill(902109);
+            Wait(3.9);
+            Shot(TEXT("stun"));
+            Do([this]() { Check(Garden()->GetPhaseName()==TEXT("Stun") && !Garden()->GetContactCount() &&
+                !Garden()->RequestAttack(1), TEXT("Blocked charge enters non-attacking stun")); });
+            GardenReady();
+            Do([this]() { Check(Garden()->Buffs.IsEmpty() && Garden()->Behaviors.IsEmpty() &&
+                Combat->GetCurrentLife()==Combat->GetMaxLife(), TEXT("Wall recovery clears helpers without hurting player")); });
+        }
+
+        void GardenEvade()
+        {
+            GardenAt(890.f);
+            GardenSkill(902106);
+            Steps.Add([this]() { return FVector::Dist2D(Garden()->Feet(),Pawn->GetActorLocation()) < 282.; });
+            Tap(EKeys::LeftShift,TEXT("DodgeBack"));
+            Steps.Add([this]() { return Defense()->MatrixRemaining()>0.f; });
+            Wait(.33);
+            Do([this]() { Check(Garden()->ActiveOriginalSkill==902106 && Garden()->GetContactCount()==1 &&
+                Combat->GetCurrentLife()==Combat->GetMaxLife() && !Garden()->Behaviors.Contains(730010),
+                TEXT("Dodge enters matrix without granting caster a hit")); });
+            GardenSkill(902107);
+            Do([this]() { Check(Garden()->GetContactCount()==1 && Combat->GetCurrentLife()==Combat->GetMaxLife() &&
+                FVector::Dist2D(Garden()->Feet(),Pawn->GetActorLocation())>500. &&
+                CastChecked<UPrimitiveComponent>(Garden()->GetRootComponent())->GetCollisionResponseToChannel(ECC_Pawn)==ECR_Block,
+                TEXT("Miss exits only when both angle and range fail and restores collision")); });
+        }
+
+        void GardenRound()
+        {
+            // One continuous autonomous encounter. No manual skill requests, resets
+            // or transforms after the starting arrangement.
+            ObserveGardenMovement();
+            const bool bOblique = FParse::Param(FCommandLine::Get(), TEXT("GardenOblique"));
+            GardenAt(890.f, 0.f, bOblique ? 28.f : 0.f);
+            GardenSkill(902106);
+            GardenSkill(902107);
+            Steps.Add([this]() { return Garden()->GetContactCount()>=2; });
+            Wait(1.25);
+            Do([this]() {
+                Check(Garden()->GetContactCount()>=2 && Garden()->Buffs.IsEmpty() &&
+                    Combat->GetCurrentLife()<Combat->GetMaxLife()-925.f,
+                    TEXT("Autonomous melee resumes after charge hit and recovery"));
+            });
+        }
+
+        void GardenAxeRush()
+        {
+            GardenReady();
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            GardenAt(825.f);
+            GardenSkill(902107);
+            Wait(.22);
+            Do([this]() { Check(Axe() && Form->GetFormShield()<=0.f && Pawn->GetCharacterMovement()->IsFalling(),
+                TEXT("Rush can break the shield and launch the axe form")); });
+            Shot(TEXT("axe-air"));
+            Do([this]() { Target()->SetSparring(false); });
+            GardenReady();
+            Do([this]() { Check(Pawn->GetCharacterMovement()->IsMovingOnGround() && Garden()->GetContactCount()==1,
+                TEXT("Axe landed without a repeated hit")); });
+        }
+
+        void GardenCancel()
+        {
+            GardenAt(850.f);
+            GardenSkill(902106);
+            Do([this]() { Key(EKeys::U,true); Key(EKeys::U,false); });
+            Wait(1.);
+            Do([this]() { Check(Garden()->IsReady() && Garden()->Buffs.IsEmpty() && Garden()->Behaviors.IsEmpty() &&
+                !Garden()->GetContactCount(), TEXT("No lingering rush after pause"));
+                Check(Garden()->RequestAttack(5), TEXT("Can wind up after interruption")); });
+            Wait(.46);
+            Do([this]() { Key(EKeys::Y,true); Key(EKeys::Y,false); });
+            Wait(2.);
+            Do([this]() { Check(Garden()->IsReady() && !Garden()->GetContactCount() && Garden()->Buffs.IsEmpty(),
+                TEXT("Reset destroys pending charge")); });
+        }
+
+        void GardenCleave()
+        {
+            GardenReady();
+            Do([this]() { Check(Garden()->RequestAttack(4), TEXT("Start fourth melee move")); });
+            Steps.Add([this]() { return Garden()->GetContactCount()==1; });
+            Shot(TEXT("cleave"));
+            GardenReady();
+            Do([this]() { Check(Garden()->GetContactCount()==1 && Combat->GetCurrentLife()==Combat->GetMaxLife()-1250.f,
+                TEXT("Fourth attack uses its own frame and 50 percent damage")); });
         }
 
         void GardenReceive()
@@ -1427,6 +1702,15 @@ NANAMI_SHOW_CASE(GardenDeath)
 NANAMI_SHOW_CASE(GardenRecoil)
 NANAMI_SHOW_CASE(GardenShield)
 NANAMI_SHOW_CASE(GardenAuto)
+NANAMI_SHOW_CASE(GardenPursuit)
+NANAMI_SHOW_CASE(GardenRush)
+NANAMI_SHOW_CASE(GardenWall)
+NANAMI_SHOW_CASE(GardenEvade)
+NANAMI_SHOW_CASE(GardenBase)
+NANAMI_SHOW_CASE(GardenCancel)
+NANAMI_SHOW_CASE(GardenRound)
+NANAMI_SHOW_CASE(GardenAxeRush)
+NANAMI_SHOW_CASE(GardenCleave)
 NANAMI_SHOW_CASE(GardenShow)
 NANAMI_SHOW_CASE(GardenPlayerDeath)
 NANAMI_SHOW_CASE(DefenseGuard)
