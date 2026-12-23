@@ -198,8 +198,13 @@ void FocusGroup()
 
 void FocusPointerEvent(bool Down, bool Touch)
 {
-    auto* Button = Cast<UButton>(Hud->GetWidgetFromName(TEXT("FocusButton")));
-    if (!Button) { Check(false, TEXT("Focus control missing")); return; }
+    RouteHudPointer(TEXT("FocusButton"), Down, Touch);
+}
+
+void RouteHudPointer(FName Name, bool Down, bool Touch)
+{
+    auto* Button = Cast<UButton>(Hud->GetWidgetFromName(Name));
+    if (!Button) { Check(false, *Name.ToString()); return; }
     const auto& Geometry = Button->GetCachedGeometry();
     const FVector2D Pos = Geometry.LocalToAbsolute(Geometry.GetLocalSize() * .5f);
     auto& Slate = FSlateApplication::Get();
@@ -207,7 +212,7 @@ void FocusPointerEvent(bool Down, bool Touch)
     const auto Widget = Button->GetCachedWidget();
     if (!Widget || !Path.IsValid() || !Path.ContainsWidget(Widget.Get()))
     {
-        Check(false, TEXT("FocusButton was not the hit target"));
+        Check(false, *FString::Printf(TEXT("%s was not the hit target"), *Name.ToString()));
         return;
     }
     TSet<FKey> Pressed;

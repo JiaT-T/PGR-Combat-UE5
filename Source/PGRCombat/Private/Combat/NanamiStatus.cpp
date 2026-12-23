@@ -113,31 +113,95 @@ namespace NanamiStrike
         AdvanceTo(Delta);
     }
 
-    float FUltimateLag::Step(int64 Active, FName Action, float Position, const FVector& Player,
-        const FVector& Receiver, float Radius, float Delta, float MatrixRate)
+    void FReceiverClock::Defense(double SlowUntil, double MatrixUntil)
+    {
+        if (MatrixUntil > 0.)
+        {
+            Slow(MatrixUntil - 3.2, MatrixUntil - 3., .1); // 100061
+            Slow(MatrixUntil - 3., MatrixUntil, .05);    // 100062 -> 100068
+        }
+        if (SlowUntil > 0. && !FMath::IsNearlyEqual(SlowUntil + 3., MatrixUntil))
+            Slow(SlowUntil - .2, SlowUntil, .1);           // ordinary dodge during cooldown
+    }
+
+    void FReceiverClock::Slow(double From, double To, double Scale)
+    {
+        if (To <= From) return;
+        if (!Spans.IsEmpty() && Spans.Last().Rate == Scale && Spans.Last().End >= From && Spans.Last().Start <= To)
+        {
+            FSpan& Span = Spans.Last();
+            Span.Start = FMath::Min(Span.Start, From);
+            Span.End = FMath::Max(Span.End, To);
+            return;
+        }
+        Spans.Add(FSpan{From, To, Scale});
+    }
+
+    double FReceiverClock::RateAt(double Time) const
+    {
+        double Rate = 1.;
+        for (const FSpan& S : Spans)
+            if (Time >= S.Start && Time + UE_SMALL_NUMBER < S.End) Rate = FMath::Min(Rate, S.Rate);
+        return Rate;
+    }
+
+    double FReceiverClock::Seconds(double From, double To) const
+    {
+        double Sum = 0.;
+        while (From < To)
+        {
+            double Next = To;
+            for (const FSpan& S : Spans)
+            {
+                if (S.Start > From) Next = FMath::Min(Next, S.Start);
+                if (S.End > From) Next = FMath::Min(Next, S.End);
+            }
+            Sum += RateAt(From) * (Next - From);
+            From = Next;
+        }
+        return Sum;
+    }
+
+    void FUltimateLag::Step(int64 Active, FName Action, float Position, const FVector& Player,
+        const FVector& Receiver, float Radius, double From, double Now, FReceiverClock& Clock)
     {
         const int32 Lifetime = Action == TEXT("Attack51") ? 130 : (Action == TEXT("Attack52") ? 110 : 0);
         if (!Active || !Lifetime || Position < 0.f)
         {
             *this = {};
-            return MatrixRate;
+            return;
         }
-        if (Cast != Active)
+        const int32 Frame = FMath::FloorToInt(Position * 20.f + UE_KINDA_SMALL_NUMBER);
+        const bool bNew = Cast != Active;
+        const bool bStartedInSlice = bNew && Position <= Now - From + UE_KINDA_SMALL_NUMBER;
+        if (bNew)
         {
             *this = {};
             Cast = Active;
             Center = Player;
+            Last = bStartedInSlice ? -1 : Frame - 1;
         }
-        Left = FMath::Max(0.f, Left - Delta);
-        const int32 Frame = FMath::FloorToInt(Position * 20.f + UE_KINDA_SMALL_NUMBER);
-        if (Frame > Last && Frame < Lifetime)
+        if (Until > From) Clock.Slow(From, Until, .01);
+        const bool bInRange = FVector::DistSquared2D(Center, Receiver) <= FMath::Square(9900. + Radius);
+        if (bInRange)
         {
-            Last = Frame;
-            if (FVector::DistSquared2D(Center, Receiver) <= FMath::Square(9900. + Radius))
-                Left = .1f;
+            // Recover crossed 50 ms pulses at their positions. Entering the volume
+            // or changing targets cannot grant an earlier pulse retroactively.
+            const int32 First = bInside || bStartedInSlice ? Last + 1 : FMath::Max(Last + 1, Frame);
+            for (int32 I = First; I <= Frame && I < Lifetime; ++I)
+            {
+                const double Alpha = !bNew && bInside && Position > Previous ?
+                    FMath::Clamp((I * .05 - Previous) / (Position - Previous), 0., 1.) : 1.;
+                const double At = bStartedInSlice ? FMath::Clamp(Now - Position + I * .05, From, Now) :
+                    FMath::Lerp(From, Now, Alpha);
+                Until = At + .1;
+                Clock.Slow(At, Until, .01);
+            }
         }
-        // A matrix and a time-lag field cannot multiply each other's slow.
-        return IsActive() ? FMath::Min(.01f, MatrixRate) : MatrixRate;
+        bActive = Until > Now + UE_SMALL_NUMBER;
+        bInside = bInRange;
+        Previous = Position;
+        Last = FMath::Max(Last, Frame);
     }
 
     void FUltimateField::Advance(int64 Instance, double Age, TFunctionRef<void(int32)> Pulse)

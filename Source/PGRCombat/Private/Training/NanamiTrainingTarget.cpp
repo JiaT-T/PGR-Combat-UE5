@@ -47,7 +47,6 @@ FVector ANanamiTrainingTarget::HitCase() const
 
 void ANanamiTrainingTarget::Place(ACharacter& Player)
 {
-    ReleaseImpact();
     if (Form.IsValid()) Form->OnHoldUnitPaid.RemoveAll(this);
     Attacker = &Player;
     Combat = Player.FindComponentByClass<UCombatComponent>();
@@ -154,7 +153,6 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
     if (Section == TEXT("YellowHold")) Section = Motion->GetCurrentActionSection();
     Track.Begin(0, GroundPose(Player));
     Lag = {};
-    ReceiverRate = 1.f;
     bCinematic = false;
     UE_LOG(LogTemp, Display, TEXT("STRIKE target hp=%d atk=%d pos=%s"), HP, FMath::RoundToInt32(Profile.Attack), *Position.ToString());
     UE_LOG(LogTemp, Display, TEXT("PROFILE hp=%.2f attack=%.2f defense=%.2f incoming=%.5f resistBP=%d reductionBP=%d weapon=%d"),
@@ -164,7 +162,6 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
 
 void ANanamiTrainingTarget::EndPlay(const EEndPlayReason::Type Reason)
 {
-    ReleaseImpact();
     if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false, Slot);
     if (!Slot && Defense.IsValid()) Defense->Readout().Clear(false);
     if (IsValid(Gardener)) Gardener->Destroy();
@@ -190,7 +187,6 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         return;
     }
     const double Now = GetWorld()->GetTimeSeconds();
-    if (Now >= ReleaseAt || Instance != Combat->GetActiveInstanceId()) ReleaseImpact();
     if (IsValid(Gardener))
     {
         const double MatrixStart = Defense.IsValid() ? Defense->MatrixStartedAt() : -1.;
@@ -214,10 +210,13 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         return;
     }
     const bool bHadLag = Lag.IsActive();
-    ReceiverRate = Lag.Step(Combat->GetActiveInstanceId(), Combat->GetActiveActionId(), Motion->GetActionMontagePosition(),
-        Attacker->GetActorLocation(), GetActorLocation(), Radius, DeltaSeconds, Defense.IsValid() ? Defense->GetThreatRate() : 1.f);
+    NanamiStrike::FReceiverClock Clock;
+    if (Defense.IsValid()) Defense->ApplyReceiverTime(Clock);
+    Lag.Step(Combat->GetActiveInstanceId(), Combat->GetActiveActionId(), Motion->GetActionMontagePosition(),
+        Attacker->GetActorLocation(), GetActorLocation(), Radius, Now - DeltaSeconds, Now, Clock);
+    const float ReceiverDelta = float(Clock.Seconds(Now - DeltaSeconds, Now));
     if (bHadLag != Lag.IsActive())
-        UE_LOG(LogTemp, Display, TEXT("STATUS lag active=%d pos=%.4f rate=%.3f"), Lag.IsActive(), Motion->GetActionMontagePosition(), ReceiverRate);
+        UE_LOG(LogTemp, Display, TEXT("STATUS lag active=%d pos=%.4f rate=%.3f"), Lag.IsActive(), Motion->GetActionMontagePosition(), Clock.RateAt(Now));
     // The first field pulse may land on the frame that returns to gameplay.
     const bool bHide = Form->IsInUltimateCloseUp();
     if (bCinematic != bHide)
@@ -226,11 +225,11 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         if (Gardener) Gardener->SetPresentationPaused(bHide);
         if (Camera.IsValid()) Camera->Clear();
     }
-    AdvanceStatus(DeltaSeconds);
+    AdvanceStatus(DeltaSeconds, Clock);
     if (MarkMagic && HP && Now >= DetonateAt) DetonateMark();
     AdvanceStrikes();
-    if (Gardener) UpdateOpponent(DeltaSeconds);
-    else UpdatePulses(DeltaSeconds);
+    if (Gardener) UpdateOpponent(ReceiverDelta);
+    else UpdatePulses(ReceiverDelta);
     if (Gardener && FeedbackVfx.IsValid())
     {
         const bool bShow = HP > 0 && !bCinematic;
@@ -322,6 +321,7 @@ void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32
     const int32 Landed = FMath::RoundToInt(UGameplayStatics::ApplyDamage(Receiver, W.Damage(Profile.Attack, Bonus, Mods.Shred, Mods.Armor, Profile.ResistBP, Profile.ReductionBP),
         Player->GetController(), bResolvingMark ? Receiver : Player, UDamageType::StaticClass()));
     if (Landed <= 0) return;
+    if (!bResolvingMark) Form->OnDamageLanded(Instance, W.Magic);
     // The conversion follows the hit in each missile's magic list, even on a kill.
     if (W.Magic == 130890 || W.Magic == 130897) Status.Heat.Ignite();
     if (HP && (W.Missile == 13081102 || W.Missile == 13081002))
@@ -405,17 +405,18 @@ void ANanamiTrainingTarget::AccumulateHeat()
         Form->GetHoldUnits(), bInside, Status.Heat.Stacks(), Status.Heat.IsBurning());
 }
 
-void ANanamiTrainingTarget::AdvanceStatus(float DeltaSeconds)
+void ANanamiTrainingTarget::AdvanceStatus(float DeltaSeconds, const NanamiStrike::FReceiverClock& Clock)
 {
     // 190846 -> 190873 slows the receiver to 1% during time lag. Weapon lifetime
     // is world time, independent of either pawn's animation and hit-stop.
+    const double Start = GetWorld()->GetTimeSeconds() - DeltaSeconds;
     double Cursor = 0.;
     auto AdvanceTo = [&](double At)
     {
-        const double Step = At - Cursor;
+        const double Step = Clock.Seconds(Start + Cursor, Start + At);
         Cursor = At;
         if (!HP || Step <= 0.) return;
-        Status.Advance(Step * ReceiverRate, [this](int32 BurnStacks)
+        Status.Advance(Step, [this](int32 BurnStacks)
         {
             if (HP) ApplyPeriodic(200213, BurnStacks * 3000, ++BurnHits);
         });

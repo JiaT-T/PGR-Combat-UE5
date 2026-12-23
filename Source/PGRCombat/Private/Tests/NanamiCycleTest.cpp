@@ -2,6 +2,7 @@
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
 #include "Combat/NanamiOrbComponent.h"
+#include "Combat/NanamiResourceRules.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -190,12 +191,20 @@ namespace NanamiCycle
                 Check(Form->GetUltimateSkillId() == Skill && !SP() && Star() == ExpectedStar && Form->GetResourceBonusPercent(Id(), Count) == Bonus
                     && !Form->GetPendingAxeUltimateStacks() && Form->HasBlazingEmblem() == Burn, TEXT("Ultimate locked"));
             });
-            Steps.Add([this, Burn, Captured=false]() mutable {
+            Steps.Add([this, Burn, IsAxe, Captured=false, SawReturn=false]() mutable {
+                const float Pos = Motion->GetActionMontagePosition();
+                const float End = IsAxe ? 5.f : 6.6f;
+                if (Pos >= (IsAxe ? 4.55f : 6.25f) + .02f && Pos < End - .01f)
+                {
+                    SawReturn = true;
+                    Check(!Form->HasBlazingEmblem() && Form->GetFieldCast() != Id(), TEXT("190802 before 190801"));
+                }
                 if (Form->GetFieldCast() != Id() || !Form->HasUltimateField())
                 {
                     if (Age() >= 2.1 && !Captured) { Capture(TEXT("cinematic")); Captured = true; }
                     return false;
                 }
+                Check(SawReturn && Pos >= End - .001f && Pos < End + .15f, TEXT("Field starts at CastTime"));
                 Check(Form->IsBurningField() == Burn && (!Burn || Form->HasEmberEmblem()) && !Form->HasBlazingEmblem(), TEXT("Field"));
                 return true;
             });
@@ -307,9 +316,8 @@ namespace NanamiCycle
                 if (Hits < 0) { Hits = Target()->GetHitCount(); Lost = Target()->GetLostHealth(); }
                 if (bBurn && !Proof.IsEmpty() && !bSequence)
                 {
-                    // Field onset is frame 125. Missile 13083916 keeps
-                    // refreshing lag until frame 129, delaying the tenth pulse.
-                    static constexpr double Times[] = { .06, .35, 1.2, 9.6, 10.1, 10.4 };
+                    // The last 190873 refresh (f129) expires before the f132 field.
+                    static constexpr double Times[] = { .06, .35, 1.2, 9.4, 9.75, 10.1 };
                     static const TCHAR* const Labels[] = { TEXT("release"), TEXT("flame"), TEXT("loop"), TEXT("last"), TEXT("tail"), TEXT("off") };
                     if (BurnShot < UE_ARRAY_COUNT(Times) && Age() >= Times[BurnShot])
                     {
@@ -317,7 +325,7 @@ namespace NanamiCycle
                         Check(Heat.IsBurning() == (BurnShot < 5), TEXT("Burn FX interval"));
                         if (BurnShot == 4)
                             Check(Target()->GetBurnHits() == 9 && Heat.Remaining() > 0.f && Heat.Remaining() < .03f,
-                                TEXT("Nine pulses, residual lag before expiry"));
+                                TEXT("Nine pulses before expiry"));
                         if (BurnShot == 5)
                             Check(Target()->GetBurnHits() == 10 && Heat.Remaining() == 0.f && !Heat.Stacks(),
                                 TEXT("Final pulse clears accumulation and FX"));
@@ -443,8 +451,97 @@ namespace NanamiCycle
             Do([this]() { Check(Star() == 50 && SP() == 57, TEXT("No repeated switches or separation awards")); });
             Hold(EKeys::Three, TEXT("YellowHold"));
             Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack48"); });
-            Do([this]() { Check(Star() == 0 && SP() == 80 && Form->GetHoldUnits() == 10 && Form->GetResourceBonusPercent(Id()) == 60, TEXT("Exactly fifty stops after first burst")); });
+            Do([this]() { Check(Star() == 0 && SP() == 80 && Form->GetHoldUnits() == 10 && !Form->IsFirstSeparation() && Form->GetResourceBonusPercent(Id()) == (Target() ? 60 : 160), TEXT("Fifty uses second burst and only a contact spends the bonus")); });
             Release(EKeys::Three);
+            Idle();
+        }
+        void ShortRoute()
+        {
+            Do([this]() { Form->ConsumeStarlight(50); });
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Do([this]() {
+                Check(Motion->GetCurrentActionSection() == TEXT("Attack46") &&
+                    Star() == 50 && SP() == 15 && !Form->GetHoldUnits(), TEXT("130833 enters without backfill"));
+                Capture(TEXT("half"));
+            });
+            Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack47"); });
+            Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack48"); });
+            Do([this]() {
+                Check(!Form->IsFirstSeparation() && Form->GetHoldUnits() == 10 && !Star() && SP() == 57 &&
+                    Form->GetResourceBonusPercent(Id()) == 160, TEXT("Ten payments and one separation"));
+                Capture(TEXT("separation"));
+            });
+            Release(EKeys::Three);
+            Idle();
+        }
+        void Separation()
+        {
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Release(EKeys::Three);
+            Idle();
+            Do([this]() { Check(SP() == 27 && Star() == 100 && Target() && Target()->GetHitCount(),
+                TEXT("Zero payments can still grant SP")); });
+            Hold(EKeys::Three, TEXT("YellowHold"));
+            Steps.Add([this]() { return Form->GetHoldUnits() == 4; });
+            Release(EKeys::Three);
+            Do([this]() {
+                Check(Form->GetResourceBonusPercent(Id()) == 100 && SP() == 39, TEXT("Fuel bonus still ready"));
+                PreCastStock = Target()->GetHitCount();
+            });
+            Steps.Add([this]() { return Target()->GetHitCount() > PreCastStock; });
+            Do([this]() { Check(Form->GetResourceBonusPercent(Id()) == 60, TEXT("First contact spent fuel bonus")); });
+            Idle();
+        }
+        void MatrixBoundary()
+        {
+            Do([this]() { Check(Orbs->TryGrantMatrixPing(), TEXT("Matrix grant")); });
+            Steps.Add([this]() { return Orbs->GetMatrixCooldown() <= 2.2f; });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() { Check(Balls().bRedTriplePing, TEXT("Still live during opener")); });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() {
+                Check(Balls().RedStock == 2 && SP() == 12 && !Balls().bRedTriplePing &&
+                    Orbs->GetMatrixCooldown() > 0.f, TEXT("Expired before follow-up, pay three"));
+            });
+            Idle();
+        }
+        void WeaponStock()
+        {
+            Do([this]() {
+                Orbs->SetTrainingStock(ENanamiOrbColor::Blue, 4);
+                Check(Balls().RedStock == 5 && Balls().BlueStock == 4 && Form->HasWeapon512326(),
+                    TEXT("Weapon fixture"));
+                Combat->SetUltimateSP(80);
+            });
+            Tap(EKeys::R, TEXT("Attack51"));
+            Do([this]() { Check(Balls().RedStock == 6 && Balls().BlueStock == 5,
+                TEXT("Second weapon ball changes color at multiple of three")); });
+            Idle();
+            Do([this]() {
+                Orbs->SetTrainingStock(ENanamiOrbColor::Red, 10);
+                Combat->SetUltimateSP(80);
+            });
+            Tap(EKeys::R, TEXT("Attack51"));
+            Do([this]() { Check(Balls().RedStock == 10 && Balls().BlueStock == 6, TEXT("One space, one grant")); });
+            Idle();
+        }
+        void MatrixRefresh()
+        {
+            Do([this]() {
+                Check(Orbs->TryGrantMatrixPing(), TEXT("Grant ready"));
+                Combat->SetUltimateSP(80);
+            });
+            Delay(4.);
+            Tap(EKeys::R, TEXT("Attack51"));
+            // 11s after the grant, 7s after refresh. Cancel in the recovery window.
+            Delay(7.);
+            Do([this]() { Check(Balls().bBlueTriplePing && Balls().bRedTriplePing, TEXT("Live grant refreshed by ultimate")); });
+            Tap(EKeys::One, TEXT("Attack11"));
+            Tap(EKeys::One, TEXT("Attack12"));
+            Do([this]() {
+                Orbs->RefreshMatrixPing();
+                Check(Balls().RedStock == 4 && !Balls().bBlueTriplePing && !Balls().bRedTriplePing, TEXT("Spent grant stays spent"));
+            });
             Idle();
         }
         void Matrix()
@@ -465,7 +562,7 @@ namespace NanamiCycle
 
         void LowStock()
         {
-            // seed 17 → red 1, blue 7. seed 6 → red 2, blue 6. seed 36 → red 0, blue 8.
+            // seed 17 → red 1, blue 7. seed 9 → red 2, blue 6. seed 36 → red 0, blue 8.
             Tap(EKeys::One, TEXT("Attack11"));
             Do([this]() {
                 PreviousId = Balls().RedStock;
@@ -963,6 +1060,11 @@ NANAMI_CYCLE_CASE(StatusTransfer)
 NANAMI_CYCLE_CASE(Rank)
 NANAMI_CYCLE_CASE(Split)
 NANAMI_CYCLE_CASE(Matrix)
+NANAMI_CYCLE_CASE(ShortRoute)
+NANAMI_CYCLE_CASE(Separation)
+NANAMI_CYCLE_CASE(MatrixRefresh)
+NANAMI_CYCLE_CASE(MatrixBoundary)
+NANAMI_CYCLE_CASE(WeaponStock)
 NANAMI_CYCLE_CASE(LowStock)
 NANAMI_CYCLE_CASE(FullHeavy)
 NANAMI_CYCLE_CASE(Overflow)
@@ -982,4 +1084,57 @@ NANAMI_CYCLE_CASE(HeavyRelease)
 NANAMI_CYCLE_CASE(ExitWindows)
 NANAMI_CYCLE_CASE(NoBonusOnCancel)
 #undef NANAMI_CYCLE_CASE
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiResourceRules, "PGR.Nanami.Resources",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+bool FNanamiResourceRules::RunTest(const FString&)
+{
+    using namespace NanamiResources;
+    int32 RedTotal = 0;
+    for (int32 Seed = 0; Seed < 8192; ++Seed)
+    {
+        FRandomStream Rng(Seed);
+        FEntry Entry;
+        Entry.Prepare(Rng);
+        int32 Count = 0, Triples = 0;
+        const auto Grant = [&](int32 Color, int32 Amount) {
+            if (Color != 1 && Color != 2) AddError(TEXT("Unexpected color"));
+            if (Color == 1) RedTotal += Amount;
+            Count += Amount;
+            if (Amount == 3) ++Triples;
+        };
+        for (int32 F = 0; F <= 6; ++F)
+        {
+            Entry.Advance(F, Rng, Grant);
+            if (Count != (F < 5 ? FMath::Min(F + 2, 5) : 8)) AddError(TEXT("Entry order"));
+        }
+        if (Triples != 1 || Entry.Resolve(199960, 3, Rng) != Entry.Resolve(511005, 3, Rng))
+            AddError(TEXT("Third-color mapping"));
+    }
+    TestTrue(TEXT("Color symmetry"), FMath::Abs(RedTotal - 32768) < 1400);
+    FHitChain Hits;
+    Hits.Hit(0);
+    Hits.Hit(10);
+    TestFalse(TEXT("Strictly less than one second"), Hits.Advance(30));
+    Hits.Hit(31);
+    Hits.Hit(42);
+    TestFalse(TEXT("Before check"), Hits.Advance(60));
+    TestTrue(TEXT("Hit award"), Hits.Advance(61));
+    Hits.Hit(85);
+    TestFalse(TEXT("Re-arm on next frame"), Hits.Advance(91));
+    TestTrue(TEXT("Hitch keeps only earned award"), Hits.Advance(190));
+    TestFalse(TEXT("No stale chain"), Hits.Advance(220));
+    FMatrixPing Grant;
+    TestTrue(TEXT("Opening"), Grant.Trigger(0));
+    TestTrue(TEXT("Expiry boundary"), Grant.CanSpend(199) && !Grant.CanSpend(200));
+    Grant.Refresh(200);
+    TestFalse(TEXT("Expired ping"), Grant.CanSpend(200));
+    TestTrue(TEXT("Cooldown"), !Grant.Trigger(239) && Grant.Trigger(240));
+    Grant.Refresh(430);
+    TestTrue(TEXT("Refresh"), Grant.CanSpend(629) && !Grant.CanSpend(630));
+    FRandomStream Rng(1);
+    TestTrue(TEXT("Read stocks twice"), WeaponBall(5, 4, Rng) == 1 && WeaponBall(6, 4, Rng) == 2);
+    TestTrue(TEXT("Fuel cadence"), !FuelUnits(1) && FuelUnits(2) == 1 && FuelUnits(28) == 9 && FuelUnits(29) == 10);
+    return true;
+}
 #endif

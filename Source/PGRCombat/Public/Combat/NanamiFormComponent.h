@@ -83,6 +83,7 @@ public:
     // 实例有效期内查询，伤害侧提供命中目标当时的易燃或焚烧层数。
     UFUNCTION(BlueprintPure, Category = "Form")
     int32 GetResourceBonusPercent(int64 InstanceId, int32 BurnStacks = 0) const;
+    void OnDamageLanded(int64 InstanceId, int32 Magic);
     int32 GetPendingAxeUltimateStacks() const { return PendingAxeUltimateStacks; }
     int32 GetHoldUnits() const { return HoldUnits; }
     int32 GetUltimateSkillId() const { return UltimateSkillId; }
@@ -105,7 +106,7 @@ public:
     FSimpleMulticastDelegate OnResourcesChanged;
 
     // 经典普通战斗的 1308430 由成功焚冲授予，与收势回剑盾和必杀能量无关。
-    bool HasBlazingEmblem() const { return bHasBlazingEmblem; }
+    bool HasBlazingEmblem() const;
     FSimpleMulticastDelegate OnBlazingEmblemChanged;
 
     // 查询点黄切盾斧的星芒条件，训练场可单独放宽这次短按。
@@ -115,6 +116,7 @@ public:
     // 每次长按新起手都需要剑盾形态和至少 50 点星芒。
     UFUNCTION(BlueprintPure, Category = "Form")
     bool CanStartYellowHold() const;
+    FName GetYellowEntrySection() const;
 
     // 支出实际拥有的星芒，耗尽时要求当前焚冲立即收刀。
     UFUNCTION(BlueprintCallable, Category = "Form")
@@ -182,7 +184,7 @@ private:
     void AdvanceHold();
     void SettleSeparation();
     void SettleHeavy();
-    void FinishUltimateEffect();
+    void FinishUltimateEffect(double Overshoot = 0.);
     void CommitFirstSwitch();
     bool bFirstSwitch = true;
     bool bFirstUltimate = true;
@@ -214,11 +216,13 @@ private:
     int32 PendingAxeStep = INDEX_NONE;
     bool bAxeQualified = false;
     int64 HoldInstanceId = 0;
-    // 1808560 最多一层。单人训练场的一次角色生命周期只初始化一次。
+    // 180856 pays at separation start. 180855 waits for a fueled separation hit.
+    bool bSeparationDamageReady = true;
     bool bSeparationRewardReady = true;
     void GrantOrRefreshBlazingEmblem();
     void ClearBlazingEmblem();
     bool bHasBlazingEmblem = false;
+    double EmblemExpiresAt = 0.;
     FTimerHandle EmblemGrantTimer;
     FTimerHandle EmblemExpiryTimer;
     bool bExitRequested = false;
@@ -227,6 +231,7 @@ private:
     FName DodgeFollowUp = NAME_None;
     double DodgeFollowUpEnd = 0.;
     bool bAdvancingHold = false;
+    bool bShortHold = false;
     bool bSkippedWindup = false;
     bool bSeparated = false;
     bool bEnhancedSeparation = false;

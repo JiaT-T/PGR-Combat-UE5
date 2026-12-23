@@ -596,16 +596,21 @@ namespace NanamiPresentation
             Do([this]() { Check(!Axe() && Form->HasBlazingEmblem() && Form->GetStarlight() > 0.f, TEXT("HUD hold exits early")); });
             if (bUseSlate) Do([this]() { Key(EKeys::LeftAlt, false); });
             Shot(TEXT("emblem"));
-            Steps.Add([this, Down = false, Last = -1.]() mutable {
-                if (Down) { Key(EKeys::LeftShift, false); Down = false; }
-                if (Combat->IsDodgeDisplayDepleted()) return true;
-                if (Age() - Last >= .09) { Key(EKeys::LeftShift, true); Last = Age(); Down = true; }
-                return false;
-            });
+            ExhaustDodges();
             Wait(.15);
+            Do([this]() {
+                // The preceding separation granted a ping. Depletion cannot spend it.
+                const auto Balls = Stock()->GetOrbState();
+                Check(Combat->GetDodgeDisplayFraction() == 0.f && Balls.bBlueTriplePing, TEXT("Depleted with live grant"));
+                CheckRings(false, true, true);
+            });
             Shot(TEXT("depleted"));
             Wait(3.2);
             Do([this]() { Check(Combat->GetDodgeDisplayFraction() > 0.f && !Combat->IsDodgeDisplayDepleted(), TEXT("Dodge recovers")); });
+            Do([this]() {
+                const auto Balls = Stock()->GetOrbState();
+                CheckRings(Stock()->GetMatrixCooldown() <= 0.f, Balls.bRedTriplePing, Balls.bBlueTriplePing);
+            });
             Shot(TEXT("recover"));
             Wait(.25);
         }
@@ -1394,9 +1399,16 @@ namespace NanamiPresentation
                 });
                 if (!bAxe || bCompleteAxe)
                 {
-                    Frame(bAxe ? 4.95f : 6.4f, bAxe ? TEXT("axe-field") : TEXT("sword-recovery"));
+                    Frame(bAxe ? 4.8f : 6.4f, bAxe ? TEXT("axe-recovery") : TEXT("sword-recovery"));
+                    Do([this]() {
+                        CheckPlayerLayer(true);
+                        Check(Form->GetFieldCast() != Combat->GetActiveInstanceId(), TEXT("Recovery precedes field"));
+                    });
+                    Frame(bAxe ? 5.15f : 6.75f, bAxe ? TEXT("axe-field") : TEXT("sword-field"));
                     Do([this, bAxe]() {
                         CheckPlayerLayer(true);
+                        Check(Form->GetFieldCast() == Combat->GetActiveInstanceId() && Target()->GetFieldHits() > 0,
+                            TEXT("New field is live at first pulse"));
                         const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
                         Check(Action() == (bAxe ? TEXT("Attack52") : TEXT("Attack51")) && !Form->IsInUltimateCloseUp() &&
                             (!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxZhiyePodun")) &&
@@ -1612,7 +1624,10 @@ namespace NanamiPresentation
                 Combat->RestoreLife(Combat->GetMaxLife());
                 Key(EKeys::Y,true); Key(EKeys::Y,false);
             });
-            GardenReady();
+            // Observe the first automatic contact immediately. Waiting for Idle can
+            // skip a full 902103 combo when reset lands during a player reaction.
+            Do([this]() { Check(Garden() && !Garden()->GetContactCount() && Target()->IsSparring(),
+                TEXT("Reset starts a new automatic round")); });
             Steps.Add([this]() { return Garden()->GetContactCount()==1; });
             Do([this]() { Key(EKeys::U,true); Key(EKeys::U,false); });
             Wait(.08);
@@ -1748,6 +1763,230 @@ namespace NanamiPresentation
             Wait(.58);
             Do([this]() { Check(!Combat->IsReacting(), TEXT("Control returns after break")); });
         }
+        void CheckRings(bool Ready, bool Red, bool Blue)
+        {
+            auto Image = [this](FName Name, bool Show, FName Asset)
+            {
+                auto* Icon = Cast<UImage>(Hud->GetWidgetFromName(Name));
+                Check(Icon && Icon->IsVisible() == Show && Icon->GetBrush().GetResourceObject() &&
+                    Icon->GetBrush().GetResourceObject()->GetFName() == Asset, *Name.ToString());
+            };
+            const auto Orbs = Stock()->GetOrbState();
+            Image(TEXT("DodgeRim"), true, TEXT("T_ButtonRim"));
+            Image(TEXT("DodgeCharge"), Ready, TEXT("T_DodgeChargeArc"));
+            Image(TEXT("DodgeDepletedEffect"), Combat->IsDodgeDisplayDepleted() && Combat->GetCurrentLife() > 0.f,
+                TEXT("T_FxUiShanbi02V30"));
+            Image(TEXT("RedOrbTriplePing"), Orbs.RedStock > 0, TEXT("T_TriplePingArc"));
+            Image(TEXT("BlueOrbTriplePing"), Orbs.BlueStock > 0, TEXT("T_TriplePingArc"));
+            Image(TEXT("RedMatrixEffect"), Red, TEXT("T_FxUijixianshanbi"));
+            Image(TEXT("BlueMatrixEffect"), Blue, TEXT("T_FxUijixianshanbi"));
+            UE_LOG(LogTemp, Display, TEXT("SHOW_RINGS energy=%.4f cooldown=%.2f ready=%d stock=%d+%d ex=%d+%d"),
+                Combat->GetDodgeDisplayFraction(), Stock()->GetMatrixCooldown(), Ready, Orbs.RedStock, Orbs.BlueStock, Red, Blue);
+        }
+
+        void ExhaustDodges()
+        {
+            Steps.Add([this, Down = false, Last = -1.]() mutable {
+                if (Down) { Key(EKeys::LeftShift, false); Down = false; }
+                if (Combat->IsDodgeDisplayDepleted()) return true;
+                if (Age() - Last >= .09) { Key(EKeys::LeftShift, true); Last = Age(); Down = true; }
+                return false;
+            });
+        }
+
+        void DodgeDepleted()
+        {
+            Do([this]() { FindHud(); });
+            Wait(.6);
+            Do([this]() { CheckRings(true, false, false); });
+            Shot(TEXT("ready"));
+            ExhaustDodges();
+            auto Sample = [this](double AtSeconds, int32 ExpectedTile, const TCHAR* Name)
+            {
+                Steps.Add([this, AtSeconds, ExpectedTile, Name]() {
+                    const auto Elapsed = Combat->GetDodgeDepletionElapsed();
+                    if (!Elapsed) { Check(false, TEXT("Depletion ended early")); return true; }
+                    if (Elapsed.GetValue() < AtSeconds) return false;
+                    CheckRings(false, false, false);
+                    if (Failed) return true;
+                    const auto* Effect = CastChecked<UImage>(Hud->GetWidgetFromName(TEXT("DodgeDepletedEffect")));
+                    const FBox2f UV = Effect->GetBrush().GetUVRegion();
+                    const int32 Tile = FMath::RoundToInt(UV.Min.X * 10.f) + FMath::RoundToInt(UV.Min.Y * 9.f) * 10;
+                    Check(Effect->GetVisibility() == ESlateVisibility::HitTestInvisible &&
+                        Combat->GetDodgeDisplayFraction() == 0.f && FMath::Abs(Tile - ExpectedTile) <= 3,
+                        TEXT("Depletion clip follows the spend clock without blocking input"));
+                    UE_LOG(LogTemp, Display, TEXT("SHOW_DEPLETED %s elapsed=%.4f tile=%d"), Name, Elapsed.GetValue(), Tile);
+                    Capture(Name);
+                    return true;
+                });
+            };
+            Sample(.15, 9, TEXT("enable"));
+            Sample(.40, 24, TEXT("open"));
+            Sample(.65, 39, TEXT("pulse"));
+            Do([this]() { Key(EKeys::LeftAlt, true); });
+            Wait(.1);
+            Do([this]() {
+                const auto Before = Combat->GetDodgeDepletionElapsed();
+                const auto Instance = Combat->GetActiveInstanceId();
+                RouteHudPointer(TEXT("RuntimeDodgeButton"), true, true);
+                Check(Before.IsSet() && Before == Combat->GetDodgeDepletionElapsed() &&
+                    Instance == Combat->GetActiveInstanceId(), TEXT("Blocked touch does not restart cue or dodge"));
+            });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeDodgeButton"), false, true); Key(EKeys::LeftAlt, false); });
+            Sample(1.10, 66, TEXT("loop"));
+            Sample(1.65, 39, TEXT("repeat"));
+            Sample(1.90, 54, TEXT("last"));
+            Steps.Add([this]() { return Combat->GetDodgeDisplayFraction() > 0.f; });
+            Wait(.1);
+            Do([this]() {
+                Check(!Combat->IsDodgeDisplayDepleted() && Combat->GetDodgeDisplayFraction() < .03f,
+                    TEXT("Recovery clears depletion as soon as the bar refills"));
+                CheckRings(true, false, false);
+            });
+            Shot(TEXT("recovered"));
+            Wait(1.2);
+            Do([this]() { CheckRings(true, false, false); });
+            Shot(TEXT("refill"));
+            Wait(.3);
+        }
+
+        void MatrixRings()
+        {
+            Do([this]() { FindHud(); Key(EKeys::LeftAlt, true); });
+            Wait(.35);
+            Do([this]() { CheckRings(true, false, false); });
+            Shot(TEXT("ready"));
+            Do([this]() {
+                RouteHudPointer(TEXT("RuntimeDodgeButton"), true, false);
+                Check(Action() == TEXT("DodgeBack") && FMath::IsNearlyEqual(Combat->GetDodgeDisplayFraction(), .75f),
+                    TEXT("Pointer debits 250 on accepted press"));
+            });
+            Wait(.05);
+            Do([this]() {
+                RouteHudPointer(TEXT("RuntimeDodgeButton"), false, false);
+                Key(EKeys::LeftAlt, false);
+                CheckRings(true, false, false);
+            });
+            Shot(TEXT("ordinary"));
+            Idle();
+            Wait(.65);
+            Do([this]() {
+                Check(Combat->GetDodgeDisplayFraction() > .82f && Combat->GetDodgeDisplayFraction() < 1.f,
+                    TEXT("Passive recovery after ordinary dodge"));
+                CheckRings(true, false, false);
+            });
+            Shot(TEXT("recovering"));
+            Steps.Add([this]() { return Combat->GetDodgeDisplayFraction() >= 1.f; });
+            Pulse();
+            Steps.Add([this]() { return Target()->GetWarningLeft() <= .26f; });
+            Do([this]() {
+                RouteHudPointer(TEXT("RuntimeDodgeButton"), true, true);
+                Check(Action() == TEXT("DodgeBack") && FMath::IsNearlyEqual(Combat->GetDodgeDisplayFraction(), .75f),
+                    TEXT("Touch debits once"));
+            });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeDodgeButton"), false, true); });
+            ResolvePulse();
+            Wait(.12);
+            Do([this]() {
+                Check(Defense()->MatrixRemaining() > 2.f && Stock()->GetMatrixCooldown() > 11.f, TEXT("Touch perfect dodge"));
+                CheckRings(false, true, true);
+            });
+            Shot(TEXT("perfect"));
+            Idle();
+            Wait(.85);
+            Do([this]() { RouteHudPointer(TEXT("RuntimeRedOrbButton"), true, true); });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeRedOrbButton"), false, true); });
+            Wait(.16);
+            Do([this]() {
+                Check(Action() == TEXT("Attack11") && Stock()->GetOrbState().RedStock == 5, TEXT("Free touch opener"));
+                CheckRings(false, true, true);
+            });
+            Shot(TEXT("opener"));
+            // The full Attack11 recovery exceeds its three-second follow-up window.
+            Steps.Add([this]() { return Motion->GetChainWindow() == ECombatChainWindow::Chain; });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeRedOrbButton"), true, true); });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeRedOrbButton"), false, true); });
+            Wait(.1);
+            Do([this]() {
+                Check(Action() == TEXT("Attack12") && Stock()->GetOrbState().RedStock == 4 &&
+                    Stock()->GetCommittedPings(Combat->GetActiveInstanceId()) == 3, TEXT("One red pays for three"));
+                CheckRings(false, false, false);
+            });
+            Shot(TEXT("spent"));
+            Idle();
+            Do([this]() {
+                Check(Combat->GetDodgeDisplayFraction() == 1.f && Stock()->GetMatrixCooldown() > 0.f, TEXT("Full during cooldown"));
+                CheckRings(false, false, false);
+            });
+            Shot(TEXT("cooldown"));
+            Steps.Add([this]() { return Stock()->GetMatrixCooldown() <= 0.f; });
+            Wait(.15);
+            Do([this]() { CheckRings(true, false, false); });
+            Shot(TEXT("rearmed"));
+            Wait(.65);
+        }
+
+        void MatrixStock()
+        {
+            Do([this]() {
+                FindHud();
+                Stock()->SetTrainingStock(ENanamiOrbColor::Red, 1);
+                Stock()->SetTrainingStock(ENanamiOrbColor::Blue, 0);
+                Check(Stock()->TryGrantMatrixPing(), TEXT("Grant with one red"));
+            });
+            Wait(.1);
+            Do([this]() { CheckRings(false, true, true); });
+            Shot(TEXT("one"));
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), true, true); });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), false, true); });
+            Wait(.15);
+            Do([this]() {
+                const auto Balls = Stock()->GetOrbState();
+                Check(Action() == TEXT("Attack21") && !Balls.BlueStock && !Balls.bBlueFollowUp &&
+                    Balls.bBlueTriplePing && !Combat->GetUltimateSP() && !Form->GetStarlight(),
+                    TEXT("Empty blue permits a free opening but cannot spend the grant"));
+                CheckRings(false, true, true);
+            });
+            Idle();
+            Do([this]() { Stock()->SetTrainingStock(ENanamiOrbColor::Blue, 2); });
+            Wait(.1);
+            Do([this]() { CheckRings(false, true, true); });
+            Shot(TEXT("two"));
+            Steps.Add([this]() { return Defense()->MatrixRemaining() <= 0.f; });
+            Wait(.12);
+            Do([this]() { CheckRings(false, true, true); });
+            Shot(TEXT("afterSlow"));
+            Steps.Add([this]() { return !Stock()->GetOrbState().bBlueTriplePing; });
+            Wait(.12);
+            Do([this]() {
+                Check(Stock()->GetMatrixCooldown() > 1.f, TEXT("Grant expires before cooldown"));
+                CheckRings(false, false, false);
+            });
+            Shot(TEXT("expired"));
+            Steps.Add([this]() { return Stock()->GetMatrixCooldown() <= 0.f; });
+            Wait(.08);
+            Do([this]() {
+                CheckRings(true, false, false);
+                Check(Stock()->TryGrantMatrixPing(), TEXT("Grant with two blue"));
+                Key(EKeys::LeftAlt, true);
+            });
+            Wait(.1);
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), true, false); });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), false, false); });
+            Wait(.12);
+            Do([this]() { Check(Action() == TEXT("Attack21"), TEXT("Blue pointer opener")); CheckRings(false,true,true); });
+            Steps.Add([this]() { return Motion->GetChainWindow() == ECombatChainWindow::Chain; });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), true, false); });
+            Do([this]() { RouteHudPointer(TEXT("RuntimeBlueOrbButton"), false, false); Key(EKeys::LeftAlt, false); });
+            Wait(.1);
+            Do([this]() {
+                Check(Action() == TEXT("Attack22") && Stock()->GetOrbState().BlueStock == 1 &&
+                    Stock()->GetCommittedPings(Combat->GetActiveInstanceId()) == 3, TEXT("One blue pays for three"));
+                CheckRings(false, false, false);
+            });
+            Shot(TEXT("blueSpent"));
+        }
+
         void DefenseDodge()
         {
             Pulse();
@@ -1830,6 +2069,11 @@ namespace NanamiPresentation
                 Check(!Target() && Combat->IsReacting() && Action().IsNone(),TEXT("Removing stand cannot bypass defeat"));
             });
             Steps.Add([this]() { return !Defense()->IsDefeated(); });
+            Do([this]() {
+                const auto Balls = Stock()->GetOrbState();
+                Check(Balls.RedStock + Balls.BlueStock < 8 && !Balls.bRedTriplePing, TEXT("Respawn starts a fresh entry"));
+            });
+            Wait(.3); // 100089 grants the final three balls on frame 5.
             Do([this]() {
                 Check(Combat->GetCurrentLife()==Combat->GetMaxLife() && !Combat->IsReacting() && !Axe() &&
                     !Stock()->GetOrbState().Stars && Stock()->GetOrbState().RedStock==5 && !Combat->GetUltimateSP() &&
@@ -2156,6 +2400,9 @@ NANAMI_SHOW_CASE(GardenPlayerDeath)
 NANAMI_SHOW_CASE(DefenseGuard)
 NANAMI_SHOW_CASE(DefenseSurge)
 NANAMI_SHOW_CASE(DefenseDodge)
+NANAMI_SHOW_CASE(DodgeDepleted)
+NANAMI_SHOW_CASE(MatrixRings)
+NANAMI_SHOW_CASE(MatrixStock)
 NANAMI_SHOW_CASE(DefenseShield)
 NANAMI_SHOW_CASE(DefenseLife)
 NANAMI_SHOW_CASE(DefenseAxe)

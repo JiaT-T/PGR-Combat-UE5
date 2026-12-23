@@ -150,7 +150,8 @@ private:
     bool bSwordTrailLogged = false;
 
     TArray<FCue> Cues;
-    TArray<int32> Pending;
+    // Times resolved per montage instance. The immutable table is shared by both routes.
+    TArray<FCue> Pending;
     TArray<FPlayback> Active;
     TMap<FString, TUniquePtr<FClip>> Clips;
     // A null entry reserves a clip during its file read. Keep the handles across casts and GC.

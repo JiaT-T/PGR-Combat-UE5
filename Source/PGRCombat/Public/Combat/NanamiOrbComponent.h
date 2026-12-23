@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
+#include "Combat/NanamiResourceRules.h"
 #include "NanamiOrbComponent.generated.h"
 
 class UCombatComponent;
@@ -47,11 +48,13 @@ class PGRCOMBAT_API UNanamiOrbComponent : public UActorComponent
     GENERATED_BODY()
 
 public:
+    UNanamiOrbComponent();
+    virtual void TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn) override;
     static constexpr int32 MaxStock = 16;
 
     // 返回此角色的信号球快照，供脚本选招及界面首次显示使用。
     UFUNCTION(BlueprintPure, Category = "Orbs")
-    FNanamiOrbState GetOrbState() const { return OrbState; }
+    FNanamiOrbState GetOrbState() const;
 
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     bool SetTrainingStock(ENanamiOrbColor Color, int32 Count);
@@ -87,7 +90,7 @@ public:
 protected:
     // 应用训练预设，记录用于校验结算实例的战斗组件。
     virtual void BeginPlay() override;
-    // 退出关卡时清理本角色的二段计时器。
+    // 不保留上场的命中与入场奖励。
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
@@ -109,33 +112,22 @@ private:
     TObjectPtr<UCombatComponent> Combat;
 
     FRandomStream BallRandom;
-    ENanamiOrbColor RandomColor();
+    NanamiResources::FEntry Entry;
+    NanamiResources::FHitChain Hits;
+    NanamiResources::FMatrixPing Matrix;
+    int64 FightFrame() const;
+    void AdvanceResources();
     void AddBalls(ENanamiOrbColor Color, int32 Count);
-    void CheckHitWindow();
-    void ClearMatrixPing();
-    void ClearDirectFollowUp();
-    void SetBothFollowUps(bool bEnabled);
-
-    FTimerHandle DirectTimer;
-    FTimerHandle MatrixTimer;
-    FTimerHandle HitTimer;
-    double LastHitAt = 0.0;
-    double MatrixReadyAt = 0.0;
-    double GuardReadyAt = 0.0;
-    double CrystalProtectionEnd = 0.0;
+    void Grant(int32 Color, int32 Count);
+    double StartedAt = 0.;
+    int64 LastFrame = -1;
+    int64 RedEnd = 0;
+    int64 BlueEnd = 0;
+    int64 DirectEnd = 0;
+    int64 GuardReadyAt = 0;
+    int64 CrystalProtectionEnd = 0;
     int64 LastGuardInstance = 0;
 
-    // GP 录像中红蓝各自约三秒到期，使用游戏时间以跟随暂停。
-    UPROPERTY(EditDefaultsOnly, Category = "Orbs", meta = (ClampMin = "0.01"))
-    float FollowUpDuration = 3.f;
-
-    // 刷新指定颜色的二段图标及其独立期限。
-    void SetFollowUp(ENanamiOrbColor Color, bool bEnabled);
-    // 到期只归还对应颜色，再刷新 HUD。
-    void ExpireFollowUp(ENanamiOrbColor Color);
-
-    FTimerHandle RedFollowUpTimer;
-    FTimerHandle BlueFollowUpTimer;
     FNanamiOrbState OrbState;
     int64 LastAppliedInstanceId = 0;
     int32 LastPings = 0;

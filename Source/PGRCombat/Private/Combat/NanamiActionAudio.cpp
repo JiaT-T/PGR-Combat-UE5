@@ -392,7 +392,13 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
     UAnimInstance* Anim = Character->GetMesh()->GetAnimInstance();
     const UAnimMontage* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
     const FAnimMontageInstance* Playback = Montage ? Anim->GetActiveInstanceForMontage(Montage) : nullptr;
-    const float Entry = ActionId == TEXT("Attack40") ? 5.f / 20.f : 0.f;
+    float Entry = ActionId == TEXT("Attack40") ? 5.f / 20.f : 0.f;
+    if (Playback && ActionId == TEXT("YellowHold") && Playback->GetPosition() > 0.f)
+    {
+        const int32 Start = Montage->GetSectionIndex(TEXT("Attack46"));
+        if (Start == INDEX_NONE) return;
+        Entry = Montage->GetAnimCompositeSection(Start).GetTime();
+    }
     if (!Combat || !Playback || !FMath::IsNearlyEqual(Playback->GetPosition(), Entry))
     {
         return;
@@ -485,6 +491,7 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
                 }
             }
         }
+        if (!Section.IsNone() && Position < Entry) continue;
         if (Position == 0.f)
         {
             // 两种剑盾必杀共用 Attack51 和起手音源，记录实际分流的源技能。

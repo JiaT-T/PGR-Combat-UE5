@@ -41,17 +41,67 @@ bool FNanamiProfileRules::RunTest(const FString&)
         FUltimateLag Lag;
         const FName Name = bAxe ? TEXT("Attack52") : TEXT("Attack51");
         const FVector Here = FVector::ZeroVector;
+        double Now = 0.;
         auto Sample = [&](float At, double Dist, float Rate = 1.f) {
-            return Lag.Step(1, Name, At, Here, FVector(Dist,0.,0.), 80.f, .05f, Rate);
+            FReceiverClock Clock;
+            Clock.Slow(Now, Now + .1, Rate);
+            Lag.Step(1, Name, At, Here, FVector(Dist,0.,0.), 80.f, Now, Now + .05, Clock);
+            Now += .05;
+            return float(Clock.RateAt(Now));
         };
         TestEqual(TEXT("Out of range"), Sample(0.f, 10000.), 1.f);
         TestEqual(TEXT("Matrix and lag do not multiply"), Sample(.05f, 500., .05f), .01f);
         TestEqual(TEXT("Missed pulse keeps prior buff briefly"), Sample(.10f, 10000.), .01f);
         TestEqual(TEXT("No refresh outside the volume"), Sample(.15f, 10000.), 1.f);
         TestEqual(TEXT("Lag outlives UI hide"), Sample(bAxe ? 4.6f : 6.2f, 50.), .01f);
-        TestEqual(TEXT("Interruption clears only the skill slow"),
-            Lag.Step(0, NAME_None, -1.f, Here, Here, 80.f, .02f, .05f), .05f);
+        FReceiverClock Interrupted;
+        Interrupted.Slow(Now, Now + 1., .05);
+        Lag.Step(0, NAME_None, -1.f, Here, Here, 80.f, Now, Now + .02, Interrupted);
+        TestEqual(TEXT("Interruption clears only the skill slow"), Interrupted.RateAt(Now + .02), .05);
         TestEqual(TEXT("Late placement after expiry"), Sample(bAxe ? 5.5f : 6.5f, 0.), 1.f);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiClockRules, "PGR.Nanami.Clock",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+bool FNanamiClockRules::RunTest(const FString&)
+{
+    using namespace NanamiStrike;
+    FReceiverClock Clock;
+    Clock.Defense(1.2, 4.2);
+    Clock.Slow(1.5, 1.7, .1);  // a cooldown dodge inside the existing field
+    Clock.Slow(3.9, 4.3, .01);
+    TestTrue(TEXT("No backdating"), FMath::IsNearlyEqual(Clock.Seconds(.8, 1.), .2));
+    TestTrue(TEXT("Window crossing"), FMath::IsNearlyEqual(Clock.Seconds(1.1, 1.4), .02));
+    TestTrue(TEXT("Stronger active slow"), FMath::IsNearlyEqual(Clock.Seconds(1.5, 1.7), .01));
+    const double Expected = 1. + .2 * .1 + 2.7 * .05 + .4 * .01 + .7;
+    TestTrue(TEXT("Single hitch"), FMath::IsNearlyEqual(Clock.Seconds(0., 5.), Expected));
+    for (int32 Hz : {15, 30, 60, 120, 144})
+    {
+        double Total = 0.;
+        for (int32 I = 0; I < 5 * Hz; ++I)
+            Total += Clock.Seconds(double(I) / Hz, double(I + 1) / Hz);
+        TestTrue(TEXT("Partition invariant"), FMath::IsNearlyEqual(Total, Expected));
+    }
+    const FVector Here = FVector::ZeroVector;
+    for (const bool bAxe : {false, true})
+    {
+        const FName Skill = bAxe ? TEXT("Attack52") : TEXT("Attack51");
+        const float End = bAxe ? 5.5f : 6.5f;
+        FUltimateLag Lag;
+        FReceiverClock Opening;
+        Lag.Step(1, Skill, .075f, Here, Here, 0.f, 0., .1, Opening);
+        TestTrue(TEXT("First pulse within the first render tick"),
+            FMath::IsNearlyEqual(Opening.Seconds(0., .1), .025 + .075 * .01, 1.e-6));
+        FReceiverClock Slice;
+        Lag.Step(7, Skill, End - .2f, Here, Here, 0.f, -.05, 0., Slice);
+        Lag.Step(7, Skill, End + .2f, Here, Here, 0.f, 0., .4, Slice);
+        TestTrue(TEXT("Final pulse crossed in a hitch"), !Lag.IsActive() &&
+            FMath::IsNearlyEqual(Slice.Seconds(0., .4), .25 * .01 + .15, 1.e-5));
+        FReceiverClock Replaced;
+        Lag.Step(8, Skill, End + 1.f, Here, Here, 0.f, .4, .5, Replaced);
+        TestTrue(TEXT("Replacement has no stale pulses"), !Lag.IsActive() && Replaced.RateAt(.5) == 1.);
     }
     return true;
 }

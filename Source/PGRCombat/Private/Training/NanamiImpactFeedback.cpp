@@ -1,8 +1,6 @@
 #include "Training/NanamiTrainingTarget.h"
 
-#include "Animation/AnimInstance.h"
-#include "Animation/AnimMontage.h"
-#include "Components/SkeletalMeshComponent.h"
+#include "Training/NanamiDefenseComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
@@ -28,15 +26,6 @@ bool UNanamiImpactCamera::ModifyCamera(float DeltaTime, FMinimalViewInfo& POV)
     return false;
 }
 
-void ANanamiTrainingTarget::ReleaseImpact()
-{
-    if (HeldMontage == INDEX_NONE) return;
-    UAnimInstance* Anim = Attacker.IsValid() ? Attacker->GetMesh()->GetAnimInstance() : nullptr;
-    if (auto* Playing = Anim ? Anim->GetMontageInstanceForID(HeldMontage) : nullptr)
-        if (FMath::IsNearlyEqual(Playing->GetPlayRate(), OriginalRate * .12f)) Playing->SetPlayRate(OriginalRate);
-    HeldMontage = INDEX_NONE;
-}
-
 void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Index, int32 Applied, bool bMark)
 {
     const double Now = GetWorld()->GetTimeSeconds();
@@ -56,14 +45,9 @@ void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Ind
     // Brief, local hit-stop on the contact montage only. Never slow world timers,
     // channelled attacks, cinematic cameras, or the next montage after a cancel.
     if (bMark || Index != 1 || !W.Shake || W.Skill == 130831 || W.Skill == 130834 || Now - LastStop < .14) return;
-    UAnimInstance* Anim = Attacker->GetMesh()->GetAnimInstance();
-    auto* Playing = Anim ? Anim->GetActiveMontageInstance() : nullptr;
-    if (Playing && Playing->GetPlayRate() > 0.f)
+    if (Defense.IsValid() && W.Skill != 130836 && W.Skill != 130837 && W.Skill != 130839)
     {
-        HeldMontage = Playing->GetInstanceID();
-        OriginalRate = Playing->GetPlayRate();
-        Playing->SetPlayRate(OriginalRate * .12f);
         LastStop = Now;
-        ReleaseAt = Now + .018 + .028 * FMath::Clamp(Applied / 12000.f, .25f, 1.f);
+        Defense->HitStop(.018 + .028 * FMath::Clamp(Applied / 12000.f, .25f, 1.f));
     }
 }

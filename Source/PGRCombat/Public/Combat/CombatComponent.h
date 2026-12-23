@@ -110,11 +110,13 @@ public:
     // 两种闪避从实际起播到退出期间，使用同一套训练场取景过渡。
     bool IsDodging() const { return ActiveInstanceId != 0 && ActiveCommand == ECombatCommand::Dodge; }
 
-    // Display model only until the original stamina settlement and recovery rules are verified.
+    // Shared by dodge admission and the HUD. Npc 1308 uses Attrib 1022.
     UFUNCTION(BlueprintPure, Category = "Combat|Dodge HUD")
     float GetDodgeDisplayFraction() const;
     UFUNCTION(BlueprintPure, Category = "Combat|Dodge HUD")
     bool IsDodgeDisplayDepleted() const;
+    // World seconds since the accepted spend, only during the no-recovery interval.
+    TOptional<double> GetDodgeDepletionElapsed() const;
     FSimpleMulticastDelegate OnDodgeInputPressed;
 
     UPROPERTY(BlueprintAssignable, Category = "Combat")

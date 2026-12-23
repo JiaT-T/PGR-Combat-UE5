@@ -36,6 +36,12 @@ UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectIniti
         TEXT("/Game/Characters/Nanami/Startrail/UI/Focus/T_FightIconLocking.T_FightIconLocking"));
     FocusBackground = ButtonImage.Object;
     FocusGlyph = LockImage.Object;
+    static ConstructorHelpers::FObjectFinder<UTexture2D> MatrixImage(
+        TEXT("/Game/Characters/Nanami/Startrail/UI/Textures/T_FxUijixianshanbi.T_FxUijixianshanbi"));
+    MatrixTexture = MatrixImage.Object;
+    static ConstructorHelpers::FObjectFinder<UTexture2D> DepletedImage(
+        TEXT("/Game/Characters/Nanami/Startrail/UI/Textures/T_FxUiShanbi02V30.T_FxUiShanbi02V30"));
+    DodgeDepletedTexture = DepletedImage.Object;
     static ConstructorHelpers::FObjectFinder<UTexture2D> Transition(
         TEXT("/Game/Characters/Nanami/Startrail/UI/Feedback/T_FightMonsterHp.T_FightMonsterHp"));
     TransitionTexture = Transition.Object;
@@ -179,34 +185,7 @@ void UNanamiAbilityWidget::NativeConstruct()
         Joystick->SetVisibility(ESlateVisibility::Collapsed);
     }
 #endif
-    if (!YellowOrbButton && WidgetTree && YellowOrbIcon)
-    {
-        if (UCanvasPanel* Canvas = Cast<UCanvasPanel>(YellowOrbIcon->GetParent()))
-        {
-            if (const UCanvasPanelSlot* IconSlot = Cast<UCanvasPanelSlot>(YellowOrbIcon->Slot))
-            {
-                YellowOrbButton = WidgetTree->ConstructWidget<UNanamiHudButton>(UNanamiHudButton::StaticClass(), TEXT("RuntimeYellowOrbButton"));
-                FButtonStyle Style;
-                FSlateBrush NoDraw;
-                NoDraw.DrawAs = ESlateBrushDrawType::NoDrawType;
-                Style.SetNormal(NoDraw).SetHovered(NoDraw).SetPressed(NoDraw).SetDisabled(NoDraw);
-                YellowOrbButton->SetStyle(Style);
-                if (UCanvasPanelSlot* ButtonSlot = Canvas->AddChildToCanvas(YellowOrbButton))
-                {
-                    ButtonSlot->SetLayout(IconSlot->GetLayout());
-                    ButtonSlot->SetAutoSize(false);
-                    ButtonSlot->SetZOrder(IconSlot->GetZOrder() + 10);
-                    for (UWidget* Parent = Canvas; Parent; Parent = Parent->GetParent())
-                    {
-                        if (Parent->GetVisibility() == ESlateVisibility::HitTestInvisible)
-                        {
-                            Parent->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    ConfigureActionButtons();
     if (YellowOrbButton)
     {
         YellowOrbButton->OnPressed.AddUniqueDynamic(this, &ThisClass::OnYellowOrbPressed);
@@ -314,6 +293,7 @@ void UNanamiAbilityWidget::OnPossessedPawnChanged(APawn* OldPawn, APawn* NewPawn
         RefreshForm(Form->GetWeaponForm());
     }
     OrbSource = Orbs;
+    MatrixStartedAt = -1.;
     RefreshHudVisibility();
     if (Orbs)
     {
@@ -447,8 +427,7 @@ void UNanamiAbilityWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
     RefreshStatus();
     if (const UWorld* World = GetWorld())
     {
-        if (DodgeCharge && UltimateSource.IsValid())
-            DodgeCharge->SetRenderOpacity(UltimateSource->GetDodgeDisplayFraction());
+        RefreshActionRings(World->GetTimeSeconds());
         RefreshDamageBars(World->GetTimeSeconds());
         RefreshNativeHudEffects(World->GetTimeSeconds());
         RefreshOverloadCountdown(World->GetTimeSeconds());
@@ -678,6 +657,7 @@ int32 UNanamiAbilityWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
     {
         Top = PaintReadout(Geometry, Draw, Top, Style);
         PaintVitalBars(Draw, Top, Style);
+        PaintActionRings(Draw, Top, Style);
     }
     return Top;
 }
@@ -929,10 +909,13 @@ void UNanamiAbilityWidget::DisplayOrbs(const FNanamiOrbState& State)
     const bool bShowBlueFollowUp = State.bBlueFollowUp && State.BlueStock > 0;
     RedOrbIcon->SetVisibility(DisplayWhen(!bShowRedFollowUp));
     RedOrbAlternate->SetVisibility(DisplayWhen(bShowRedFollowUp));
-    RedOrbTriplePing->SetVisibility(DisplayWhen(State.bRedTriplePing));
+    // BallTemplate/SPBallTemplate 的三段白弧跟库存走。ExEffectCase 单独提示超算。
+    RedSegments = FMath::Clamp(State.RedStock, 0, 3);
+    BlueSegments = FMath::Clamp(State.BlueStock, 0, 3);
+    RedOrbTriplePing->SetVisibility(DisplayWhen(RedSegments > 0));
     BlueOrbIcon->SetVisibility(DisplayWhen(!bShowBlueFollowUp));
     BlueOrbAlternate->SetVisibility(DisplayWhen(bShowBlueFollowUp));
-    BlueOrbTriplePing->SetVisibility(DisplayWhen(State.bBlueTriplePing));
+    BlueOrbTriplePing->SetVisibility(DisplayWhen(BlueSegments > 0));
 
     RedOrbStock->SetText(FText::AsNumber(State.RedStock));
     BlueOrbStock->SetText(FText::AsNumber(State.BlueStock));

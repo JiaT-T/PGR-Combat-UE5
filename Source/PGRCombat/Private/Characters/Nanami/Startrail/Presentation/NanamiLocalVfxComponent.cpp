@@ -421,11 +421,37 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
         PrefetchClip(TEXT("Attack31"));
     }
     const bool bEnteringAxe = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowHold");
+    bool bFirstGroundSeen = false;
     for (int32 I = 0; I < Cues.Num(); ++I)
     {
         if (Cues[I].Action == ActionId)
         {
-            Pending.Add(I);
+            FCue Cue = Cues[I];
+            if (ActionId == TEXT("YellowHold"))
+            {
+                // The old table assumed a shortened transition. Bind the existing
+                // clips to the original Cast keys on the actual montage sections.
+                FName Section = NAME_None;
+                int32 Frame = 0;
+                if (Cue.Clip == TEXT("Attack43_Rush")) { Section = TEXT("Attack43"); Frame = 3; } // 13083007
+                else if (Cue.Clip == TEXT("Attack46_Rush")) { Section = TEXT("Attack46"); Frame = 8; } // 13083307
+                else if (Cue.Clip == TEXT("Attack44_Arc")) Section = TEXT("Attack44"); // 13083104
+                else if (Cue.Clip == TEXT("Attack44_HoldArc")) Section = TEXT("Attack47"); // 13083403
+                else if (Cue.Clip == TEXT("Attack44_Dilie"))
+                {
+                    // 13083105 and 13083404 reference the same effect.
+                    Section = bFirstGroundSeen ? TEXT("Attack47") : TEXT("Attack44");
+                    bFirstGroundSeen = true;
+                }
+                if (!Section.IsNone())
+                {
+                    const int32 Index = Montage.GetSectionIndex(Section);
+                    if (Index == INDEX_NONE) continue;
+                    Cue.Seconds = Montage.GetAnimCompositeSection(Index).GetTime() + Frame / 20.f;
+                }
+                if (Cue.Seconds < Playback.StartPosition) continue;
+            }
+            Pending.Add(MoveTemp(Cue));
             if (bUltimate || (bSwitch && PrepareSwitchEffects())) PrefetchClip(Cues[I].Clip);
         }
         else if (bEnteringAxe && Cues[I].Action == TEXT("Attack52") && Cues[I].Clip != TEXT("Attack52_Impact"))
@@ -438,7 +464,7 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
     {
         PlannedAnim = &Playback.AnimInstance;
         PlannedMontageId = Playback.InstanceId;
-        PlannedSectionStart = Playback.StartPosition;
+        PlannedSectionStart = ActionId == TEXT("YellowHold") ? 0.f : Playback.StartPosition;
         SetComponentTickEnabled(true);
     }
 }
@@ -1474,7 +1500,7 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
         }
         for (int32 I = 0; I < Pending.Num();)
         {
-            const FCue& Cue = Cues[Pending[I]];
+            const FCue& Cue = Pending[I];
             if (Seconds < Cue.Seconds)
             {
                 ++I;

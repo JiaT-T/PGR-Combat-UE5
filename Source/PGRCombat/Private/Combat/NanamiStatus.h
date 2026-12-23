@@ -59,20 +59,36 @@ namespace NanamiStrike
         void Advance(double Delta, TFunctionRef<void(int32)> Pulse);
     };
 
-    // The screen transition, the weapon lifetime and receiver time scale
-    // are three separate schedules. 13083617 and 13083716/13083916 bind
-    // to the casting skill and refresh 190873 every 20 Hz combat frame.
+    // World-time windows affecting one receiver. Integrate the lowest active
+    // rate between each change, including a boundary inside a rendered frame.
+    struct FReceiverClock
+    {
+        void Defense(double SlowUntil, double MatrixUntil);
+        void Slow(double From, double To, double Scale);
+        double Seconds(double From, double To) const;
+        double RateAt(double Time) const;
+
+    private:
+        struct FSpan { double Start, End, Rate; };
+        TArray<FSpan, TInlineAllocator<4>> Spans;
+    };
+
+    // 13083617 and 13083716/13083916 bind to the skill and refresh 190873
+    // every 20 Hz combat frame. A later placement never replays past contacts.
     struct FUltimateLag
     {
-        float Step(int64 Active, FName Action, float Position, const FVector& Player,
-            const FVector& Receiver, float Radius, float Delta, float MatrixRate);
-        bool IsActive() const { return Left > 0.f; }
+        void Step(int64 Active, FName Action, float Position, const FVector& Player,
+            const FVector& Receiver, float Radius, double From, double Now, FReceiverClock& Clock);
+        bool IsActive() const { return bActive; }
 
     private:
         int64 Cast = 0;
         FVector Center = FVector::ZeroVector;
-        float Left = 0.f;
+        double Until = -1.;
+        float Previous = 0.f;
         int32 Last = -1;
+        bool bActive = false;
+        bool bInside = false;
     };
 
     // Absolute schedule on the weapon left by the player. Replacing the receiver

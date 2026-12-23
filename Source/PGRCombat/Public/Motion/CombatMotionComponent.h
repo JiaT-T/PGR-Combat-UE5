@@ -41,7 +41,7 @@ public:
     TObjectPtr<UCombatActionSet> ActionSet = nullptr;
 
     // 尝试按动作标识播放动画，并在该实例结束时调用回调。
-    bool PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded);
+    bool PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded, FName EntrySection = NAME_None);
     // 使用与起播相同的角色、Ability 和 Task 配置检查选中的动作。
     bool CanPlayAction(FName ActionId, ECombatCommand Command) const;
     // 查询本次按下应当被忽略、暂存，还是立即切到下一段。

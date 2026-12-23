@@ -58,7 +58,7 @@ bool UCombatMotionComponent::CanPlayAction(FName ActionId, ECombatCommand Comman
 }
 
 // 播放选定的蒙太奇，成功后用新段的混入时长淡出先前的动作。
-bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded)
+bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, FOnMontageEnded OnEnded, FName EntrySection)
 {
     const ACharacter* Character = Cast<ACharacter>(GetOwner());
     UAnimInstance* AnimInstance = nullptr;
@@ -71,6 +71,12 @@ bool UCombatMotionComponent::PlayAction(FName ActionId, ECombatCommand Command, 
     // 重播同一个 Montage 也会替换旧实例，先从旧游标判定组次，成功起播后再应用。
     const bool bSecondDodge = Tasks.DodgePairRestartBuffer.EndSeconds > 0.f && CanChainSecondDodge();
     UAnimMontage* Montage = Tasks.Montage;
+    if (!EntrySection.IsNone())
+    {
+        const int32 Index = Montage->GetSectionIndex(EntrySection);
+        if (Index == INDEX_NONE) return false;
+        Tasks.StartPosition = Montage->GetAnimCompositeSection(Index).GetTime();
+    }
     if (AnimInstance->Montage_Play(Montage, Tasks.PlayRate, EMontagePlayReturnType::MontageLength, Tasks.StartPosition, false) <= 0.0f)
     {
         return false;

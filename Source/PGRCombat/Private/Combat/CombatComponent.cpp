@@ -24,10 +24,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogPGRCombat, Log, All);
 
 namespace
 {
-    // Retain the training display debit until the original maximum is known.
-    constexpr float DodgeDisplayStep = 250.f / 1000.f;
-    constexpr double DodgeDepletedRecoveryDelay = 2.0;
-    constexpr double DodgeDisplayRecoveryPerSecond = 0.08;
+    // Npc 1308 -> Attrib 1022. Magic 100075 debits attribute 55 once on start.
+    constexpr float DodgeCapacity = 1000.f;
+    constexpr float DodgeDisplayStep = 250.f / DodgeCapacity;
+    constexpr double DodgeDepletedRecoveryDelay = 2.0; // 100076 suppresses attribute 56
+    constexpr double DodgeDisplayRecoveryPerSecond = 80.0 / DodgeCapacity;
 
     // 短黄在松手时确认，长按成立时仍走原有技能球规则。
     bool IsYellowTap(ECombatCommand Command, ECombatInputPhase Phase)
@@ -581,8 +582,15 @@ float UCombatComponent::GetDodgeDisplayFraction() const
 
 bool UCombatComponent::IsDodgeDisplayDepleted() const
 {
-    return DodgeDisplayAfterSpend <= 0.f && GetWorld()
-        && GetWorld()->GetTimeSeconds() - LastDodgeDisplaySpend < DodgeDepletedRecoveryDelay;
+    return GetDodgeDepletionElapsed().IsSet();
+}
+
+TOptional<double> UCombatComponent::GetDodgeDepletionElapsed() const
+{
+    if (DodgeDisplayAfterSpend > 0.f || !GetWorld()) return {};
+    const double Elapsed = GetWorld()->GetTimeSeconds() - LastDodgeDisplaySpend;
+    if (Elapsed < 0.0 || Elapsed >= DodgeDepletedRecoveryDelay) return {};
+    return Elapsed;
 }
 
 // 1308/26109 比较的是剩余值与 0。扣费 250 在成功起播后进行，余量不足一格仍可用。
@@ -667,7 +675,18 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
         && Command == ECombatCommand::BasicAttack && ActiveCommand == Command && !IsActionLocked();
     const int64 InstanceId = ++LastInstanceId;
     const FOnMontageEnded Ended = FOnMontageEnded::CreateUObject(this, &UCombatComponent::OnMontageEnded, InstanceId);
-    if (!Motion->PlayAction(ActionId, Command, Ended))
+    FName EntrySection = NAME_None;
+    if (ActionId == TEXT("YellowHold"))
+    {
+        const auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+        if (!Form || !Form->CanStartYellowHold())
+        {
+            NotifyAction(ActionId, InstanceId, ECombatActionEvent::Rejected);
+            return ECombatInputResult::Rejected;
+        }
+        EntrySection = Form->GetYellowEntrySection();
+    }
+    if (!Motion->PlayAction(ActionId, Command, Ended, EntrySection))
     {
         NotifyAction(ActionId, InstanceId, ECombatActionEvent::Rejected);
         return ECombatInputResult::Rejected;

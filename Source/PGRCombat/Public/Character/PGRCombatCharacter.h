@@ -28,6 +28,8 @@ public:
     bool IsMoveInputIgnored() const override;
     // Enhanced Input has evaluated the axis even if the action callback ran first.
     FVector GetCombatMoveDirection() const;
+    // HUD 和 Enhanced Input 共用方向采样、形态拦截与战斗输入缓冲。
+    void OnCombatInput(ECombatCommand Command, ECombatInputPhase Phase);
 
 protected:
     // 在组件就绪后应用角色的表现配置。
@@ -49,7 +51,6 @@ private:
     // 让成功起播的动作接管移动和朝向，动作结算后恢复移动转向。
     UFUNCTION()
     void OnCombatActionChanged(FName ActionId, int64 InstanceId, ECombatActionEvent Event);
-    void OnCombatInput(ECombatCommand Command, ECombatInputPhase Phase);
 
     UPROPERTY(VisibleAnywhere, Category = "Combat")
     TObjectPtr<UCombatComponent> Combat;

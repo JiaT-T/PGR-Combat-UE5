@@ -41,7 +41,7 @@ void ANanamiTrainingTarget::QueuePulse()
     UE_LOG(LogTemp, Display, TEXT("SPAR windup n=%d heavy=%d at=%s"), PulseCount, bStrong, *Center.ToString());
 }
 
-void ANanamiTrainingTarget::UpdatePulses(float Delta)
+void ANanamiTrainingTarget::UpdatePulses(float Step)
 {
     if (!Defense.IsValid()) return;
     if (!HP || bCinematic || Combat->GetActiveActionId() == TEXT("Attack51") ||
@@ -51,7 +51,6 @@ void ANanamiTrainingTarget::UpdatePulses(float Delta)
         NextWarning = ThreatClock + 1.2f;
         return;
     }
-    const float Step = Delta * Defense->GetThreatRate();
     ThreatClock += Step;
     if (WarningLeft <= 0.f)
     {
@@ -87,10 +86,9 @@ bool ANanamiTrainingTarget::PlaceGardener(const FVector& At)
     return true;
 }
 
-void ANanamiTrainingTarget::UpdateOpponent(float Dt)
+void ANanamiTrainingTarget::UpdateOpponent(float Step)
 {
     if (!IsValid(Gardener)) { Destroy(); return; }
-    const float Step = Dt * ReceiverRate;
     ThreatClock += Step;
     const FName Action = Combat->GetActiveActionId();
     const bool bUltimate = Action == TEXT("Attack51") || Action == TEXT("Attack52");

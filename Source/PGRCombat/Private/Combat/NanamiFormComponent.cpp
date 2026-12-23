@@ -1,4 +1,5 @@
 #include "Combat/NanamiFormComponent.h"
+#include "Combat/NanamiResourceRules.h"
 #include "Combat/NanamiProfile.h"
 
 #include "Combat/CombatComponent.h"
@@ -130,6 +131,12 @@ bool UNanamiFormComponent::CanStartYellowHold() const
 }
 
 // 红蓝二段和之后的资源来源共用同一份星芒存量。
+FName UNanamiFormComponent::GetYellowEntrySection() const
+{
+    // 1015372–76, 1015773/79: exactly half starts skill 130833 at frame zero.
+    return Starlight > MaxStarlight * .5f ? NAME_None : HoldWindup;
+}
+
 void UNanamiFormComponent::AddStarlight(float Amount)
 {
     if (FMath::IsFinite(Amount) && Amount > 0.f)
@@ -276,6 +283,14 @@ void UNanamiFormComponent::SettleHeavy()
         HeavyInstanceId, HeavySpent, GetResourceBonusPercent(HeavyInstanceId), PendingAxeUltimateStacks);
 }
 
+void UNanamiFormComponent::OnDamageLanded(int64 InstanceId, int32 Magic)
+{
+    // 64631/64680: only the first qualifying contact spends 180855.
+    if (InstanceId && InstanceId == HoldInstanceId && bSeparated && bEnhancedSeparation &&
+        (Magic == 130892 || Magic == 130899))
+        bSeparationDamageReady = bEnhancedSeparation = false;
+}
+
 int32 UNanamiFormComponent::GetResourceBonusPercent(int64 InstanceId, int32 BurnStacks) const
 {
     if (!InstanceId || !Combat || Combat->GetActiveInstanceId() != InstanceId) return 0;
@@ -343,8 +358,13 @@ void UNanamiFormComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
     else if (UltimateInstanceId && Active == UltimateInstanceId)
     {
         const bool bAxe = UltimateSkillId == 130836;
-        if (!bUltimateEffectApplied && Motion->GetActionMontagePosition() + UE_SMALL_NUMBER >= (bAxe ? 91.f : 125.f) / 20.f)
-            FinishUltimateEffect();
+        // 190802 restores HUD controls and 130816 clears 130843. The weapon is
+        // spawned separately by 190801 (FinalMagicIds) at the skill's CastTime.
+        const double Position = Motion->GetActionMontagePosition();
+        const int64 Frame = NanamiResources::Frame(Position);
+        if (Frame >= (bAxe ? 91 : 125) && bHasBlazingEmblem) ClearBlazingEmblem();
+        if (!bUltimateEffectApplied && Frame >= (bAxe ? 100 : 132))
+            FinishUltimateEffect(FMath::Clamp(Position - (bAxe ? 5. : 6.6), 0., double(DeltaTime)));
         if (bAxe && Motion->GetBasicFollowUpWindow() != ECombatChainWindow::Closed)
             SetWeaponForm(ENanamiWeaponForm::SwordShield);
         if (bUltimateEffectApplied && (!bAxe || WeaponForm == ENanamiWeaponForm::SwordShield))
@@ -362,7 +382,7 @@ void UNanamiFormComponent::AdvanceHold()
     if (bExitRequested || bAdvancingHold || !HoldInstanceId || !Combat || !Motion ||
         Combat->GetActiveInstanceId() != HoldInstanceId) return;
     TGuardValue<bool> Guard(bAdvancingHold, true);
-    // 进入 130833 时从第六帧继续，Attack45 与 Attack46 的尾段不结算。
+    // Only the transition from 130832 skips six frames of 130833.
     if (!bSkippedWindup && Motion->GetCurrentActionSection() == HoldWindup)
         bSkippedWindup = Motion->AdvanceWithinActionSection(HoldWindup, 6.f / 20.f);
 
@@ -380,9 +400,9 @@ void UNanamiFormComponent::AdvanceHold()
         if (!Motion->GetActionSectionRange(Section, Start, End) || Position < Start) return 0;
         // 130831/130834 每段 30 逻辑帧。第 2、5、…、29 帧是录像与行为间隔推定的相位。
         const float Frame = 30.f * FMath::Clamp((Position - Start) / (End - Start), 0.f, 1.f);
-        return FMath::Clamp(FMath::FloorToInt((Frame + 1.f + KINDA_SMALL_NUMBER) / 3.f), 0, 10);
+        return NanamiResources::FuelUnits(FMath::FloorToInt(Frame + UE_KINDA_SMALL_NUMBER));
     };
-    const int32 Due = UnitsDue(HoldFirst) + UnitsDue(HoldSecond);
+    const int32 Due = (bShortHold ? 0 : UnitsDue(HoldFirst)) + UnitsDue(HoldSecond);
     while (HoldUnits < Due && !bExitRequested && HoldInstanceId && Combat->GetActiveInstanceId() == HoldInstanceId)
     {
         if (Starlight < 5.f)
@@ -411,9 +431,12 @@ void UNanamiFormComponent::SettleSeparation()
     Motion->SetExitWindows(bFirstSeparation ? .5f : 1.3f, bFirstSeparation ? .5f : .7f);
     SetComponentTickEnabled(false);
     // 收势奖励 180856 与首次切形 180854 互不消费。只在实际进入 Attack48 时结算。
-    bEnhancedSeparation = bSeparationRewardReady;
-    bSeparationRewardReady = false;
-    if (bEnhancedSeparation) Combat->AddUltimateSP(12);
+    bEnhancedSeparation = bSeparationDamageReady && HoldUnits > 0;
+    if (bSeparationRewardReady)
+    {
+        bSeparationRewardReady = false;
+        Combat->AddUltimateSP(12);
+    }
     if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>()) Orbs->TryGrantMatrixPing();
     SetWeaponForm(ENanamiWeaponForm::SwordShield);
     UE_LOG(LogTemp, Display, TEXT("Nanami separation id=%lld units=%d star=%.1f sp=%d enhanced=%d bonus=%d"),
@@ -444,11 +467,11 @@ bool UNanamiFormComponent::HasUltimateField() const
     return GetWorld() && GetWorld()->GetTimeSeconds() < FieldExpiresAt;
 }
 
-void UNanamiFormComponent::FinishUltimateEffect()
+void UNanamiFormComponent::FinishUltimateEffect(double Overshoot)
 {
     if (bUltimateEffectApplied || !UltimateInstanceId) return;
     bUltimateEffectApplied = true;
-    const double Now = GetWorld()->GetTimeSeconds();
+    const double Now = GetWorld()->GetTimeSeconds() - Overshoot;
     FieldCast = UltimateInstanceId;
     FieldCenter = GetOwner()->GetActorLocation();
     FieldExpiresAt = Now + 12.0;
@@ -584,12 +607,12 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         if (ActionId == SwordUltimate || ActionId == AxeUltimate)
         {
             UltimateInstanceId = InstanceId;
-            UltimateSkillId = ActionId == AxeUltimate ? 130836 : (bHasBlazingEmblem ? 130839 : 130837);
+            UltimateSkillId = ActionId == AxeUltimate ? 130836 : (HasBlazingEmblem() ? 130839 : 130837);
             bUltimateEffectApplied = false;
             CastAxeUltimateStacks = ActionId == AxeUltimate ? PendingAxeUltimateStacks : 0;
             PendingAxeUltimateStacks = 0;
             // 190800 恢复下次分离资格。180858 的 100 星芒只在本次入场首次成功必杀时结算。
-            bSeparationRewardReady = true;
+            bSeparationDamageReady = bSeparationRewardReady = true;
             if (auto* Orbs = GetOwner()->FindComponentByClass<UNanamiOrbComponent>())
             {
                 Orbs->RefreshMatrixPing();
@@ -608,12 +631,15 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         {
             HoldInstanceId = InstanceId;
             bFirstSeparation = bReleasePending = false;
-            bExitRequested = bSkippedWindup = bSeparated = bEnhancedSeparation = false;
+            bExitRequested = bSeparated = bEnhancedSeparation = false;
+            bSkippedWindup = bShortHold = Motion && Motion->GetCurrentActionSection() == HoldWindup;
             HoldUnits = 0;
-            if (bHasBlazingEmblem)
-                GrantOrRefreshBlazingEmblem();
-            else
-                GetWorld()->GetTimerManager().SetTimer(EmblemGrantTimer, this, &ThisClass::GrantOrRefreshBlazingEmblem, .05f, false);
+            const bool bRefresh = HasBlazingEmblem();
+            if (!bRefresh) ClearBlazingEmblem();
+            // 130815 adds 130843 after one frame. 1015789 refreshes it immediately.
+            EmblemExpiresAt = GetWorld()->GetTimeSeconds() + (bRefresh ? 10. : 10.05);
+            if (bRefresh) GrantOrRefreshBlazingEmblem();
+            else GetWorld()->GetTimerManager().SetTimer(EmblemGrantTimer, this, &ThisClass::GrantOrRefreshBlazingEmblem, .05f, false);
             BeginMarkerTracking();
             CommitFirstSwitch();
             SetWeaponForm(ENanamiWeaponForm::ShieldAxe);
@@ -671,7 +697,7 @@ void UNanamiFormComponent::ResetTrainingForm()
     DodgeFollowUp = NAME_None;
     bBurningField = bHeavySettled = bHeavyFullStar = bEnhancedSeparation = false;
     HeavySpent = HoldUnits = PendingAxeUltimateStacks = CastAxeUltimateStacks = UltimateSkillId = 0;
-    bFirstSwitch = bFirstUltimate = bFirstEnhancedFourth = bSeparationRewardReady = true;
+    bFirstSwitch = bFirstUltimate = bFirstEnhancedFourth = bSeparationDamageReady = bSeparationRewardReady = true;
     SetWeaponForm(ENanamiWeaponForm::SwordShield);
     SetResources(bUseTrainingPreset ? InitialStarlight : 0.f, 0, false);
 }
@@ -692,16 +718,23 @@ float UNanamiFormComponent::AbsorbFormDamage(float Damage)
     return Damage - Absorbed;
 }
 
+bool UNanamiFormComponent::HasBlazingEmblem() const
+{
+    return bHasBlazingEmblem && GetWorld() && GetWorld()->GetTimeSeconds() < EmblemExpiresAt;
+}
+
 float UNanamiFormComponent::GetBlazingFraction() const
 {
     if (!bHasBlazingEmblem || !GetWorld()) return 0.f;
-    return FMath::Clamp(GetWorld()->GetTimerManager().GetTimerRemaining(EmblemExpiryTimer) / 10.f, 0.f, 1.f);
+    return float(FMath::Clamp((EmblemExpiresAt - GetWorld()->GetTimeSeconds()) / 10., 0., 1.));
 }
 
 void UNanamiFormComponent::GrantOrRefreshBlazingEmblem()
 {
     // Buff 130843 Limit=1，1015789 只重置该层剩余时间。
-    GetWorld()->GetTimerManager().SetTimer(EmblemExpiryTimer, this, &ThisClass::ClearBlazingEmblem, 10.f, false);
+    const float Left = float(EmblemExpiresAt - GetWorld()->GetTimeSeconds());
+    if (Left <= 0.f) { ClearBlazingEmblem(); return; }
+    GetWorld()->GetTimerManager().SetTimer(EmblemExpiryTimer, this, &ThisClass::ClearBlazingEmblem, Left, false);
     UE_LOG(LogTemp, Verbose, TEXT("Nanami emblem %s hold=%lld time=%.4f"),
         bHasBlazingEmblem ? TEXT("refresh") : TEXT("grant"), HoldInstanceId, GetWorld()->GetTimeSeconds());
     if (!bHasBlazingEmblem)
@@ -714,6 +747,7 @@ void UNanamiFormComponent::GrantOrRefreshBlazingEmblem()
 void UNanamiFormComponent::ClearBlazingEmblem()
 {
     GetWorld()->GetTimerManager().ClearTimer(EmblemGrantTimer);
+    EmblemExpiresAt = 0.;
     if (!bHasBlazingEmblem) return;
     GetWorld()->GetTimerManager().ClearTimer(EmblemExpiryTimer);
     bHasBlazingEmblem = false;

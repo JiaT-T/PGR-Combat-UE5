@@ -7,6 +7,7 @@
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
 #include "Combat/NanamiOrbComponent.h"
+#include "Combat/NanamiStatus.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
@@ -69,11 +70,16 @@ void UNanamiDefenseComponent::EndPlay(const EEndPlayReason::Type Reason)
 
 // Normal and perfect dodges both use the opening 100061 beat. Only 100062 -> 100068
 // keeps the opponent slowed afterwards. The attacker's own clocks never drive the stand.
+void UNanamiDefenseComponent::ApplyReceiverTime(NanamiStrike::FReceiverClock& Clock) const
+{
+    Clock.Defense(SlowUntil, MatrixUntil);
+}
+
 float UNanamiDefenseComponent::GetThreatRate() const
 {
-    const double Now = GetWorld()->GetTimeSeconds();
-    if (Now < SlowUntil) return .1f;
-    return Now < MatrixUntil ? .05f : 1.f;
+    NanamiStrike::FReceiverClock Clock;
+    ApplyReceiverTime(Clock);
+    return float(Clock.RateAt(GetWorld()->GetTimeSeconds()));
 }
 
 float UNanamiDefenseComponent::MatrixRemaining() const
@@ -83,24 +89,59 @@ float UNanamiDefenseComponent::MatrixRemaining() const
 
 void UNanamiDefenseComponent::ReleasePause()
 {
-    if (PausedInstance == INDEX_NONE) return;
-    auto* Anim = IsValid(Player) && Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr;
-    if (auto* Instance = Anim ? Anim->GetMontageInstanceForID(PausedInstance) : nullptr)
-        if (FMath::IsNearlyEqual(Instance->GetPlayRate(), RateBeforePause * .1f))
-            Instance->SetPlayRate(RateBeforePause);
+    if (PausedInstance != INDEX_NONE)
+    {
+        auto* Anim = IsValid(Player) && Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr;
+        if (auto* Instance = Anim ? Anim->GetMontageInstanceForID(PausedInstance) : nullptr)
+            if (FMath::IsNearlyEqual(Instance->GetPlayRate(), AppliedRate))
+                Instance->SetPlayRate(RateBeforePause);
+    }
     PausedInstance = INDEX_NONE;
+    PausedAction = 0;
+    OpeningEnd = HitEnd = -1.;
+}
+
+void UNanamiDefenseComponent::UpdatePause(double Now)
+{
+    // A single rate owner for all targets. Never multiply a contact stop by
+    // the opening slow, and never restore an old rate onto a replacement clip.
+    const int64 Action = Combat->GetActiveInstanceId();
+    auto* Anim = Player->GetMesh()->GetAnimInstance();
+    auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
+    if (!Action || !Instance || (Now + UE_SMALL_NUMBER >= OpeningEnd && Now + UE_SMALL_NUMBER >= HitEnd) ||
+        (PausedInstance != INDEX_NONE && (PausedAction != Action || PausedInstance != Instance->GetInstanceID() ||
+        !FMath::IsNearlyEqual(Instance->GetPlayRate(), AppliedRate))))
+    {
+        ReleasePause();
+        return;
+    }
+    if (PausedInstance == INDEX_NONE)
+    {
+        RateBeforePause = Instance->GetPlayRate();
+        PausedInstance = Instance->GetInstanceID();
+        PausedAction = Action;
+    }
+    AppliedRate = RateBeforePause * (Now + UE_SMALL_NUMBER < OpeningEnd ? .1f : .12f);
+    Instance->SetPlayRate(AppliedRate);
+}
+
+void UNanamiDefenseComponent::HitStop(double Seconds)
+{
+    if (PausedAction != Combat->GetActiveInstanceId()) ReleasePause();
+    const double Now = GetWorld()->GetTimeSeconds();
+    HitEnd = FMath::Max(HitEnd, Now + Seconds);
+    UpdatePause(Now);
 }
 
 void UNanamiDefenseComponent::ImpactPause()
 {
-    ReleasePause();
-    SlowUntil = GetWorld()->GetTimeSeconds() + .2;
-    auto* Anim = Player->GetMesh()->GetAnimInstance();
-    auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
-    if (!Instance || !Combat->IsDodging()) return;
-    RateBeforePause = Instance->GetPlayRate();
-    PausedInstance = Instance->GetInstanceID();
-    Instance->SetPlayRate(RateBeforePause * .1f);
+    if (PausedAction != Combat->GetActiveInstanceId()) ReleasePause();
+    const double Now = GetWorld()->GetTimeSeconds();
+    SlowUntil = Now + .2;
+    const FName Action = Combat->GetActiveActionId();
+    if (!Combat->IsDodging() && Action != TEXT("Attack42") && Action != TEXT("YellowHold")) return;
+    OpeningEnd = SlowUntil;
+    UpdatePause(Now);
 }
 
 void UNanamiDefenseComponent::EnterMatrix()
@@ -293,7 +334,7 @@ void UNanamiDefenseComponent::TickComponent(float DeltaTime, ELevelTick Type, FA
     Super::TickComponent(DeltaTime, Type, Fn);
     const double Now = GetWorld()->GetTimeSeconds();
     Feedback.Expire(Now);
-    if (Now >= SlowUntil || !Combat->IsDodging()) ReleasePause();
+    if (PausedInstance != INDEX_NONE) UpdatePause(Now);
     if (PushAge < PushSeconds)
     {
         const auto At = [&](float Time) { return GardenerCombat::Travel(PushSpeed, PushAccel, PushSeconds, Time); };

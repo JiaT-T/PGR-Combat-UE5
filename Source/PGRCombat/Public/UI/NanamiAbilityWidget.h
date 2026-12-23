@@ -86,6 +86,23 @@ private:
     void OnYellowOrbReleased();
     UPROPERTY(Transient)
     TObjectPtr<UButton> YellowOrbButton;
+    void ConfigureActionButtons();
+    UButton* BindPressArea(UWidget* Image, FName Name);
+    UImage* AddActionEffect(UImage* Icon, FName Name, UTexture2D* Texture, int32 ZOrder);
+    void RefreshActionRings(double Now);
+    void PaintActionRings(FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style) const;
+    UFUNCTION() void OnDodgePressed();
+    UFUNCTION() void OnRedPressed();
+    UFUNCTION() void OnBluePressed();
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UImage> DodgeRim;
+    UPROPERTY(Transient) TObjectPtr<UImage> DodgeDepleted;
+    UPROPERTY() TObjectPtr<UTexture2D> DodgeDepletedTexture;
+    UPROPERTY(Transient) TObjectPtr<UImage> RedMatrix;
+    UPROPERTY(Transient) TObjectPtr<UImage> BlueMatrix;
+    UPROPERTY() TObjectPtr<UTexture2D> MatrixTexture;
+    int32 RedSegments = 0;
+    int32 BlueSegments = 0;
+    double MatrixStartedAt = -1.;
     // 吃掉灰态按钮区域的按下和双击，避免左键穿透为普攻。
     UFUNCTION()
     FEventReply OnUltimateBackgroundDown(FGeometry Geometry, const FPointerEvent& Pointer);
