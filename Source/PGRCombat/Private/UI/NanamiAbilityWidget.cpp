@@ -30,6 +30,12 @@ UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectIniti
     LoadStatusTextures();
     LoadEnemyAssets();
     LoadFeedbackAssets();
+    static ConstructorHelpers::FObjectFinder<UTexture2D> ButtonImage(
+        TEXT("/Game/Characters/Nanami/Startrail/UI/Focus/T_FightBtnBg3.T_FightBtnBg3"));
+    static ConstructorHelpers::FObjectFinder<UTexture2D> LockImage(
+        TEXT("/Game/Characters/Nanami/Startrail/UI/Focus/T_FightIconLocking.T_FightIconLocking"));
+    FocusBackground = ButtonImage.Object;
+    FocusGlyph = LockImage.Object;
     static ConstructorHelpers::FObjectFinder<UTexture2D> Transition(
         TEXT("/Game/Characters/Nanami/Startrail/UI/Feedback/T_FightMonsterHp.T_FightMonsterHp"));
     TransitionTexture = Transition.Object;
@@ -179,7 +185,7 @@ void UNanamiAbilityWidget::NativeConstruct()
         {
             if (const UCanvasPanelSlot* IconSlot = Cast<UCanvasPanelSlot>(YellowOrbIcon->Slot))
             {
-                YellowOrbButton = WidgetTree->ConstructWidget<UNanamiYellowOrbButton>(UNanamiYellowOrbButton::StaticClass(), TEXT("RuntimeYellowOrbButton"));
+                YellowOrbButton = WidgetTree->ConstructWidget<UNanamiHudButton>(UNanamiHudButton::StaticClass(), TEXT("RuntimeYellowOrbButton"));
                 FButtonStyle Style;
                 FSlateBrush NoDraw;
                 NoDraw.DrawAs = ESlateBrushDrawType::NoDrawType;
@@ -228,6 +234,7 @@ void UNanamiAbilityWidget::NativeConstruct()
         ActivePreview = AxePreview;
     }
     ConfigureVitals();
+    ConfigureFocus();
     ConfigureStatus();
     RedOrbIcon->SetRenderOpacity(ActivePreview && ActivePreview->RedStock == 0 ? 0.45f : 1.0f);
     BlueOrbIcon->SetRenderOpacity(ActivePreview && ActivePreview->BlueStock == 0 ? 0.45f : 1.0f);
@@ -242,6 +249,9 @@ void UNanamiAbilityWidget::NativeConstruct()
 // 从创建时的控制器和最近绑定的角色解除监听。
 void UNanamiAbilityWidget::NativeDestruct()
 {
+    FocusDownAt = -1.;
+    FocusPointer = INDEX_NONE;
+    bFocusClick = false;
     BindUltimateSource(nullptr);
     if (YellowOrbButton)
     {
@@ -364,11 +374,22 @@ void UNanamiAbilityWidget::RefreshHudVisibility()
         RefreshUltimateAppearance();
     }
     if (!bShowPlayer && FormSource.IsValid()) FormSource->CancelHudYellow();
+    if (!bShowPlayer)
+    {
+        FocusPointer = INDEX_NONE;
+        FocusDownAt = -1.;
+        bFocusClick = false;
+    }
+    if (FocusButton)
+    {
+        FocusButton->SetVisibility(bShowPlayer ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    }
     Controls->SetVisibility(bShowPlayer ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     if (PlayerLayer)
     {
         // 顶栏的血量和状态仍随战斗时钟刷新，演出期间整个 HUD 都不接收指针。
-        SetVisibility(bShowPlayer ? ESlateVisibility::SelfHitTestInvisible : DisplayWhen(OrbSource.IsValid()));
+        const auto PointerMode = bFocusOnBackground ? ESlateVisibility::Visible : ESlateVisibility::SelfHitTestInvisible;
+        SetVisibility(bShowPlayer ? PointerMode : DisplayWhen(OrbSource.IsValid()));
     }
 }
 
@@ -422,6 +443,7 @@ void UNanamiAbilityWidget::SyncUltimateCinematic()
 void UNanamiAbilityWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    RefreshFocus(InDeltaTime);
     RefreshStatus();
     if (const UWorld* World = GetWorld())
     {

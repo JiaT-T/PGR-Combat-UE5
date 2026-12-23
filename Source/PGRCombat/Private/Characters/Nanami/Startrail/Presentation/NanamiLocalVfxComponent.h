@@ -25,13 +25,14 @@ class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNot
 public:
     UNanamiLocalVfxComponent();
     // Combat contacts use world-space anchors and survive montage transitions.
-    void PlayContact(int32 Missile, const FVector& Feet, const FVector& Direction);
-    void PlayReceiverDeath(const FVector& Feet, const FQuat& Facing);
+    void PlayContact(int32 Slot, int32 Missile, const FVector& Feet, const FVector& Direction);
+    void PlayReceiverDeath(int32 Slot, const FVector& Feet, const FQuat& Facing);
     void PlayMatrix(const FTransform& At);
     void PlayGuard(const FTransform& At);
-    void PlayMarkBurst(const FVector& HitCase);
-    void SyncReceiverEffects(const FVector& HitCase, bool bArmor, bool bResist, bool bMarked);
-    void ResetFeedback(bool bIncludePlayer);
+    void PlayMarkBurst(int32 Slot, const FVector& HitCase);
+    void SyncReceiverEffects(int32 Slot, const FVector& HitCase, bool bArmor, bool bResist, bool bMarked);
+    void ResetFeedback(bool bIncludePlayer, int32 Slot = INDEX_NONE);
+    void SyncFocusMarker(int32 Slot, const FVector& HitCase, bool bManual, bool bIntro, double Started);
     bool IsPlayingFeedback(const TCHAR* Clip) const;
     FString GetTrainingCameraCurveFile(FName Action) const override;
     TOptional<FSphere> GetTrainingCameraEffectBounds() const override;
@@ -104,6 +105,9 @@ private:
         TArray<bool> Planted;
         TWeakObjectPtr<UPointLightComponent> SceneLight;
         bool bWorldFeedback = false;
+        int32 ReceiverSlot = INDEX_NONE;
+        double FocusStart = -1.;
+        bool bFocusLoop = false;
         bool bSuppressed = false;
         TSharedPtr<FNanamiWeaponThunder> Thunder;
         FTransform Origin = FTransform::Identity;
@@ -123,8 +127,8 @@ private:
     // 将一条表现事件生成到世界、落地点或武器骨骼。
     void StartCue(const FCue& Cue, int32 MontageId, double Overshoot, const FTransform* WorldPose = nullptr);
     void PrefetchFeedback();
-    void PlayFeedback(const TCHAR* Name, const FTransform& Pose, FName Trigger);
-    void StopFeedback(FName Trigger);
+    void PlayFeedback(const TCHAR* Name, const FTransform& Pose, FName Trigger, int32 Slot = INDEX_NONE);
+    void StopFeedback(FName Trigger, int32 Slot = INDEX_NONE);
     void UpdateFeedback(FPlayback& Fx, bool bCinematic);
     void FaceDeathParticles(const FTransform& Pose, TArray<FVector>& Positions) const;
     // 根据挂点方式计算本次特效的局部到世界变换。

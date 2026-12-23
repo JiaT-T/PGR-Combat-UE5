@@ -8,6 +8,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Camera/TrainingPlayerController.h"
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiFormComponent.h"
 #include "Combat/NanamiOrbComponent.h"
@@ -36,6 +37,12 @@ ANanamiTrainingTarget::ANanamiTrainingTarget()
     PrimaryActorTick.bCanEverTick = true;
     SetCanBeDamaged(true);
     SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Anchor")));
+}
+
+FVector ANanamiTrainingTarget::HitCase() const
+{
+    // Npc 92210 HitCaseHeight = 1 m. RollCharHeight is a separate joint.
+    return (IsValid(Gardener) ? Gardener->Feet() : GetActorLocation()) + FVector::UpVector * 100.;
 }
 
 void ANanamiTrainingTarget::Place(ACharacter& Player)
@@ -94,14 +101,16 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
             if (Sound) UGameplayStatics::PrimeSound(Sound);
         }
     }
-    auto* PC = Cast<APlayerController>(Player.GetController());
-    if (!Camera.IsValid() && PC && PC->PlayerCameraManager)
+    auto* PC = Cast<ATrainingPlayerController>(Player.GetController());
+    if (Slot && PC && PC->GetOpponent(0)) Camera = PC->GetOpponent(0)->Camera;
+    if (!Slot && !Camera.IsValid() && PC && PC->PlayerCameraManager)
         Camera = Cast<UNanamiImpactCamera>(PC->PlayerCameraManager->AddNewCameraModifier(UNanamiImpactCamera::StaticClass()));
-    if (Camera.IsValid()) Camera->Clear();
+    if (!Slot && Camera.IsValid()) Camera->Clear();
 
-    // The practice partner starts to the side of the camera axis. Never steer
-    // the player or snap the opponent to an attack after placement.
-    FVector Position = GroundPose(Player).TransformPosition({185., bGarden ? 64. : 84., -Player.GetCapsuleComponent()->GetScaledCapsuleHalfHeight()});
+    // The additional two offsets belong only to the optional training setup.
+    const FVector2D Local = Slot == 1 ? FVector2D(115., -216.) :
+        Slot == 2 ? FVector2D(82., 325.) : FVector2D(185., bGarden ? 64. : 84.);
+    FVector Position = GroundPose(Player).TransformPosition({Local.X, Local.Y, -Player.GetCapsuleComponent()->GetScaledCapsuleHalfHeight()});
     if (bGarden)
     {
         // The player and the opponent share a training floor. A trace from
@@ -130,9 +139,9 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
     }
     HP = MaxHP;
     FeedbackVfx = Player.FindComponentByClass<UNanamiLocalVfxComponent>();
-    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false);
+    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false, Slot);
     ++PlacementSerial;
-    if (Defense.IsValid()) Defense->Readout().Clear();
+    if (Defense.IsValid() && (!PC || !PC->GetOpponent(1))) Defense->Readout().Clear();
     LastDamageTime = -100.;
     MarkMagic = 0;
     MarkSource = 0;
@@ -156,13 +165,13 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
 void ANanamiTrainingTarget::EndPlay(const EEndPlayReason::Type Reason)
 {
     ReleaseImpact();
-    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false);
-    if (Defense.IsValid()) Defense->Readout().Clear(false);
+    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false, Slot);
+    if (!Slot && Defense.IsValid()) Defense->Readout().Clear(false);
     if (IsValid(Gardener)) Gardener->Destroy();
     Gardener = nullptr;
     if (Form.IsValid()) Form->OnHoldUnitPaid.RemoveAll(this);
     if (Combat.IsValid()) Combat->RemoveTickPrerequisiteActor(this);
-    if (Camera.IsValid())
+    if (!Slot && Camera.IsValid())
     {
         Camera->Clear();
         if (auto* PC = Cast<APlayerController>(GetOwner()); PC && PC->PlayerCameraManager)
@@ -190,7 +199,7 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
     if (Defense.IsValid() && Defense->IsDefeated())
     {
         Status = {};
-        if (FeedbackVfx.IsValid()) FeedbackVfx->SyncReceiverEffects(FVector::ZeroVector, false, false, false);
+        if (FeedbackVfx.IsValid()) FeedbackVfx->SyncReceiverEffects(Slot, FVector::ZeroVector, false, false, false);
         MarkMagic = 0;
         WarningLeft = 0.f;
         return;
@@ -225,7 +234,7 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
     if (Gardener && FeedbackVfx.IsValid())
     {
         const bool bShow = HP > 0 && !bCinematic;
-        FeedbackVfx->SyncReceiverEffects(Gardener->Feet() + FVector::UpVector * 100.,
+        FeedbackVfx->SyncReceiverEffects(Slot, HitCase(),
             bShow && Status.ArmorLeft > 0., bShow && (Status.ThunderLeft > 0. || Status.FireLeft > 0.), bShow && MarkMagic != 0);
     }
 }
@@ -326,9 +335,13 @@ void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32
     }
     if (!bCinematic)
     {
-        PlayImpact(W, Index, Landed);
+        // One attacker montage and one camera. Two simultaneous receiver
+        // contacts must never multiply the same hit stop or double the sound.
+        auto* PC = Cast<ATrainingPlayerController>(GetOwner());
+        auto* Shared = PC && PC->GetOpponent(0) ? PC->GetOpponent(0) : this;
+        Shared->PlayImpact(W, Index, Landed, bResolvingMark);
         if (Gardener && FeedbackVfx.IsValid())
-            FeedbackVfx->PlayContact(W.Missile, Gardener->Feet(), ImpactForward);
+            FeedbackVfx->PlayContact(Slot, W.Missile, Gardener->Feet(), ImpactForward);
     }
     UE_LOG(LogTemp, Display, TEXT("STRIKE hit id=%lld skill=%d missile=%d frame=%d n=%d magic=%d rate=%d bonus=%d damage=%d hp=%d hits=%d sp=%d shred=%d armor=%d layers=%d burning=%d"),
         bResolvingMark ? MarkSource : Instance, W.Skill, W.Missile, Frame, Index, W.Magic, W.Ratio, Bonus, Landed, HP, Hits, Combat->GetUltimateSP(),
@@ -343,7 +356,7 @@ void ANanamiTrainingTarget::DetonateMark()
     const NanamiStrike::FWindow Pulse{130824, 13082405, MarkMagic, 0, 2, 0, 1, 2, 50, 0, 0, 0, 10000, 0, 30, 150, 15};
     MarkMagic = 0;
     if (Gardener && FeedbackVfx.IsValid() && !bCinematic)
-        FeedbackVfx->PlayMarkBurst(Gardener->Feet() + FVector::UpVector * 100.);
+        FeedbackVfx->PlayMarkBurst(Slot, HitCase());
     Contact(Pulse, 0, 1, GroundPose(*Attacker.Get()));
     const bool bInRange = FVector::DistSquared2D(Attacker->GetActorLocation(), GetActorLocation()) <=
         FMath::Square(400.f + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius());
@@ -370,6 +383,7 @@ int32 ANanamiTrainingTarget::AcceptDamage(float Amount, AController* Source, AAc
     if (!HP)
     {
         DefeatedAt = LastDamageTime;
+        if (auto* PC = Cast<ATrainingPlayerController>(GetOwner())) PC->OnOpponentDefeated(Slot);
         MarkMagic = 0;
         WarningLeft = 0.f;
     }
@@ -434,7 +448,7 @@ void ANanamiTrainingTarget::ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordina
         Defense->Readout().Add(GetWorld()->GetTimeSeconds(), Kind, Landed, GetActorLocation() + FVector::UpVector * 150., false, !bCinematic);
     }
     if (Landed > 0 && Magic != 200213 && Gardener && FeedbackVfx.IsValid() && !bCinematic)
-        FeedbackVfx->PlayContact(Form->IsFieldFire() ? 13083815 : 13083615, Gardener->Feet(), Attacker->GetActorForwardVector());
+        FeedbackVfx->PlayContact(Slot, Form->IsFieldFire() ? 13083815 : 13083615, Gardener->Feet(), Attacker->GetActorForwardVector());
     UE_LOG(LogTemp, Display, TEXT("STATUS tick magic=%d n=%d rate=%d shred=%d armor=%d damage=%d hp=%d hits=%d sp=%d"),
         Magic, Ordinal, Ratio, Mods.Shred, Mods.Armor, Landed, HP, Hits, Combat->GetUltimateSP());
 }

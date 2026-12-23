@@ -37,7 +37,7 @@ void ANanamiTrainingTarget::ReleaseImpact()
     HeldMontage = INDEX_NONE;
 }
 
-void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Index, int32 Applied)
+void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Index, int32 Applied, bool bMark)
 {
     const double Now = GetWorld()->GetTimeSeconds();
     if (Camera.IsValid()) Camera->Kick(W);
@@ -55,7 +55,7 @@ void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Ind
     }
     // Brief, local hit-stop on the contact montage only. Never slow world timers,
     // channelled attacks, cinematic cameras, or the next montage after a cancel.
-    if (bResolvingMark || Index != 1 || !W.Shake || W.Skill == 130831 || W.Skill == 130834 || Now - LastStop < .14) return;
+    if (bMark || Index != 1 || !W.Shake || W.Skill == 130831 || W.Skill == 130834 || Now - LastStop < .14) return;
     UAnimInstance* Anim = Attacker->GetMesh()->GetAnimInstance();
     auto* Playing = Anim ? Anim->GetActiveMontageInstance() : nullptr;
     if (Playing && Playing->GetPlayRate() > 0.f)

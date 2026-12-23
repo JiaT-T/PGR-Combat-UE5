@@ -277,8 +277,7 @@ void UNanamiDefenseComponent::ResetPlayer()
     Feedback.Clear();
     HurtAt = RecoverAt = SlowUntil = MatrixUntil = -1.;
     Combat->FinishHitReaction(true);
-    if (const auto* PC = Cast<ATrainingPlayerController>(Player->GetController()))
-        if (auto* Stand = PC->GetTrainingTarget()) Stand->Place(*Player);
+    if (auto* PC = Cast<ATrainingPlayerController>(Player->GetController())) PC->ResetOpponents();
     UE_LOG(LogTemp, Display, TEXT("DEFENSE restored life=%.2f"), Combat->GetCurrentLife());
 }
 

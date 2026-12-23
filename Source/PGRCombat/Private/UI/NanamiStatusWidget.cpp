@@ -154,7 +154,7 @@ void UNanamiAbilityWidget::RefreshStatus()
     using namespace NanamiStatusUI;
     if (StatusImages.Num() != PartCount) return;
     const auto* PC = Cast<ATrainingPlayerController>(GetOwningPlayer());
-    const auto* Target = PC ? PC->GetTrainingTarget() : nullptr;
+    const auto* Target = PC ? PC->GetDisplayTarget() : nullptr;
     const auto* Form = FormSource.Get();
     const bool bAlive = UltimateSource.IsValid() && UltimateSource->GetCurrentLife() > 0.f;
     // HP, ordinary debuffs and the accumulator all belong to the same encounter.

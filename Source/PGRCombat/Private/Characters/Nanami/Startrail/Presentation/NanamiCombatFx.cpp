@@ -33,13 +33,18 @@ namespace NanamiFeedback
     const FName ArmorDebuff(TEXT("ArmorDebuff"));
     const FName ResistDebuff(TEXT("ResistDebuff"));
     const FName MatrixStart(TEXT("MatrixStart"));
+const FName FocusMarker(TEXT("FocusMarker"));
+constexpr const TCHAR* Smart = TEXT("FxSuodibiaoji");
+constexpr const TCHAR* Manual = TEXT("FxSuodibiaojiRed");
+constexpr const TCHAR* SmartLoop = TEXT("FxSuodibiaojiLoop");
+constexpr const TCHAR* ManualLoop = TEXT("FxSuodibiaojiRedLoop");
 }
 
 void UNanamiLocalVfxComponent::PrefetchFeedback()
 {
     if (!FApp::CanEverRender()) return;
     using namespace NanamiFeedback;
-    TSet<FString> ClipsToLoad{Matrix, Death, Armor, Resist, Guard, MarkClip, Burst};
+    TSet<FString> ClipsToLoad{Matrix, Death, Armor, Resist, Guard, MarkClip, Burst, Smart, Manual, SmartLoop, ManualLoop};
     for (const FContact& Hit : Contacts) ClipsToLoad.Add(Hit.Clip);
     for (const FString& Name : ClipsToLoad) PrefetchClip(Name);
 }
@@ -52,7 +57,7 @@ bool UNanamiLocalVfxComponent::IsPlayingFeedback(const TCHAR* Clip) const
     });
 }
 
-void UNanamiLocalVfxComponent::PlayFeedback(const TCHAR* Name, const FTransform& Pose, FName Trigger)
+void UNanamiLocalVfxComponent::PlayFeedback(const TCHAR* Name, const FTransform& Pose, FName Trigger, int32 Slot)
 {
     if (!FApp::CanEverRender()) return;
     FCue Cue;
@@ -62,30 +67,32 @@ void UNanamiLocalVfxComponent::PlayFeedback(const TCHAR* Name, const FTransform&
     const int32 Before = Active.Num();
     StartCue(Cue, INDEX_NONE, 0., &Pose);
     if (Active.Num() <= Before) return;
+    Active.Last().ReceiverSlot = Slot;
     UpdateFeedback(Active.Last(), FieldSource.IsValid() && FieldSource->IsInUltimateCloseUp());
     ApplyFrame(Active.Last(), 0);
     Active.Last().LastFrame = 0;
     SetComponentTickEnabled(true);
 }
 
-void UNanamiLocalVfxComponent::StopFeedback(FName Trigger)
+void UNanamiLocalVfxComponent::StopFeedback(FName Trigger, int32 Slot)
 {
     for (int32 I = Active.Num() - 1; I >= 0; --I)
     {
-        if (Active[I].Cue.Action != Trigger) continue;
+        if (Active[I].Cue.Action != Trigger || (Slot != INDEX_NONE && Active[I].ReceiverSlot != Slot)) continue;
         DestroyPlayback(Active[I]);
         Active.RemoveAtSwap(I);
     }
 }
 
-void UNanamiLocalVfxComponent::ResetFeedback(bool bIncludePlayer)
+void UNanamiLocalVfxComponent::ResetFeedback(bool bIncludePlayer, int32 Slot)
 {
     using namespace NanamiFeedback;
-    StopFeedback(EnemyHit);
-    StopFeedback(EnemyDeath);
-    StopFeedback(ArmorDebuff);
-    StopFeedback(ResistDebuff);
-    StopFeedback(MarkWarning);
+    StopFeedback(EnemyHit, Slot);
+    StopFeedback(EnemyDeath, Slot);
+    StopFeedback(ArmorDebuff, Slot);
+    StopFeedback(ResistDebuff, Slot);
+    StopFeedback(MarkWarning, Slot);
+    StopFeedback(FocusMarker, Slot);
     if (bIncludePlayer)
     {
         StopFeedback(Parry);
@@ -93,21 +100,21 @@ void UNanamiLocalVfxComponent::ResetFeedback(bool bIncludePlayer)
     }
 }
 
-void UNanamiLocalVfxComponent::PlayContact(int32 Missile, const FVector& Feet, const FVector& Direction)
+void UNanamiLocalVfxComponent::PlayContact(int32 Slot, int32 Missile, const FVector& Feet, const FVector& Direction)
 {
     using namespace NanamiFeedback;
     for (const FContact& Hit : Contacts)
     {
         if (Hit.Missile != Missile) continue;
-        PlayFeedback(Hit.Clip, FTransform(Direction.Rotation(), Feet + FVector::UpVector * Hit.Height), EnemyHit);
+        PlayFeedback(Hit.Clip, FTransform(Direction.Rotation(), Feet + FVector::UpVector * Hit.Height), EnemyHit, Slot);
         return;
     }
 }
 
-void UNanamiLocalVfxComponent::PlayReceiverDeath(const FVector& Feet, const FQuat& Facing)
+void UNanamiLocalVfxComponent::PlayReceiverDeath(int32 Slot, const FVector& Feet, const FQuat& Facing)
 {
     // 92210 -> 90210096/97 -> missile 902199. Keep the effect independent of HideJoint(Root).
-    PlayFeedback(NanamiFeedback::Death, FTransform(Facing, Feet, FVector(.8)), NanamiFeedback::EnemyDeath);
+    PlayFeedback(NanamiFeedback::Death, FTransform(Facing, Feet, FVector(.8)), NanamiFeedback::EnemyDeath, Slot);
 }
 
 void UNanamiLocalVfxComponent::PlayMatrix(const FTransform& At)
@@ -122,14 +129,14 @@ void UNanamiLocalVfxComponent::PlayGuard(const FTransform& At)
     PlayFeedback(NanamiFeedback::Guard, At, NanamiFeedback::Parry);
 }
 
-void UNanamiLocalVfxComponent::PlayMarkBurst(const FVector& HitCase)
+void UNanamiLocalVfxComponent::PlayMarkBurst(int32 Slot, const FVector& HitCase)
 {
     // 130818 removal -> 64269 -> 190803. The burst uses the last receiver pose.
-    StopFeedback(NanamiFeedback::MarkWarning);
-    PlayFeedback(NanamiFeedback::Burst, FTransform(FQuat::Identity, HitCase, FVector(.8)), NanamiFeedback::EnemyHit);
+    StopFeedback(NanamiFeedback::MarkWarning, Slot);
+    PlayFeedback(NanamiFeedback::Burst, FTransform(FQuat::Identity, HitCase, FVector(.8)), NanamiFeedback::EnemyHit, Slot);
 }
 
-void UNanamiLocalVfxComponent::SyncReceiverEffects(const FVector& HitCase, bool bArmor, bool bResist, bool bMarked)
+void UNanamiLocalVfxComponent::SyncReceiverEffects(int32 Slot, const FVector& HitCase, bool bArmor, bool bResist, bool bMarked)
 {
     using namespace NanamiFeedback;
     // All three prefabs use ParticleSystemRenderSpace.View, including the meshes.
@@ -141,15 +148,15 @@ void UNanamiLocalVfxComponent::SyncReceiverEffects(const FVector& HitCase, bool 
     const FTransform Pose(View, HitCase, FVector(.8));
     auto Sync = [&](bool bShow, FName Trigger, const TCHAR* Name)
     {
-        auto* Fx = Active.FindByPredicate([Trigger](const FPlayback& P) { return P.Cue.Action == Trigger; });
+        auto* Fx = Active.FindByPredicate([Trigger, Slot](const FPlayback& P) { return P.Cue.Action == Trigger && P.ReceiverSlot == Slot; });
         if (!bShow)
         {
-            if (Fx) StopFeedback(Trigger);
+            if (Fx) StopFeedback(Trigger, Slot);
             return;
         }
         if (!Fx)
         {
-            PlayFeedback(Name, Pose, Trigger);
+            PlayFeedback(Name, Pose, Trigger, Slot);
             return;
         }
         Fx->Origin = Pose;
@@ -160,6 +167,44 @@ void UNanamiLocalVfxComponent::SyncReceiverEffects(const FVector& HitCase, bool 
     Sync(bArmor, ArmorDebuff, Armor);
     Sync(bResist, ResistDebuff, Resist);
     Sync(bMarked, MarkWarning, MarkClip);
+}
+
+void UNanamiLocalVfxComponent::SyncFocusMarker(int32 Slot, const FVector& HitCase, bool bManual, bool bIntro, double Started)
+{
+    using namespace NanamiFeedback;
+    if (!FApp::CanEverRender()) return;
+    // Behavior 100041. The 1.2 s delay on 199942/3 is independent of the
+    // .5 s XEffectSetting lifetime of the 199950/1 entrance.
+    const double Age = GetWorld()->GetTimeSeconds() - Started;
+    const bool bLoop = Age >= 1.2;
+    if (Slot == INDEX_NONE || (!bLoop && (!bIntro || Age >= .5)))
+    {
+        StopFeedback(FocusMarker);
+        return;
+    }
+    const auto* PC = GetWorld()->GetFirstPlayerController();
+    const auto* Camera = PC ? PC->PlayerCameraManager.Get() : nullptr;
+    if (!Camera) return;
+
+    const TCHAR* Clip = bLoop ? (bManual ? ManualLoop : SmartLoop) : (bManual ? Manual : Smart);
+    const FTransform Pose(Camera->GetCameraRotation().Quaternion(), HitCase, FVector(.8));
+    const double Start = Started + (bLoop ? 1.2 : 0.);
+    auto* Fx = Active.FindByPredicate([](const FPlayback& P) { return P.Cue.Action == FocusMarker; });
+    if (Fx && Fx->ReceiverSlot == Slot && Fx->Cue.Clip == Clip && Fx->FocusStart == Start)
+    {
+        Fx->Origin = Pose;
+        for (const auto& Part : Fx->Layers)
+            if (Part.IsValid()) Part->SetWorldTransform(Pose);
+        return;
+    }
+    StopFeedback(FocusMarker);
+    const int32 Before = Active.Num();
+    PlayFeedback(Clip, Pose, FocusMarker, Slot);
+    if (Active.Num() > Before)
+    {
+        Active.Last().FocusStart = Start;
+        Active.Last().bFocusLoop = bLoop;
+    }
 }
 
 void UNanamiLocalVfxComponent::FaceDeathParticles(const FTransform& Pose, TArray<FVector>& Positions) const

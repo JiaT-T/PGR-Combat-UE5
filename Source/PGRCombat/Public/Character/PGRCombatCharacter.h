@@ -26,6 +26,8 @@ public:
     void UnPossessed() override;
     // 全程锁定的技能中忽略玩家平移输入，动画自身根位移照常生效。
     bool IsMoveInputIgnored() const override;
+    // Enhanced Input has evaluated the axis even if the action callback ran first.
+    FVector GetCombatMoveDirection() const;
 
 protected:
     // 在组件就绪后应用角色的表现配置。
@@ -42,8 +44,6 @@ private:
     void OnMove(const FInputActionValue& Value);
     // 把方向轴投到当前镜头所在的水平面，移动和方向闪共用。
     FVector GetWorldMoveDirection(FVector2D Axis) const;
-    // 读取按下当帧的方向轴，静止后闪不受攻击根位移影响。
-    FVector GetDodgeInputDirection() const;
     // 让方向闪从起手就沿输入位移，角色按移动组件的角速度逐帧转身。
     FTransform OrientDodgeRootMotion(const FTransform& WorldMotion, UCharacterMovementComponent* Movement, float DeltaSeconds);
     // 让成功起播的动作接管移动和朝向，动作结算后恢复移动转向。

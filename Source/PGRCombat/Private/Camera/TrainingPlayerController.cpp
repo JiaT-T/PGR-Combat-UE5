@@ -22,12 +22,13 @@
 #include "Combat/NanamiFormComponent.h"
 #include "Engine/GameViewportClient.h"
 #include "Framework/Application/SlateApplication.h"
-#include "InputKeyEventArgs.h"
 #endif
+#include "InputKeyEventArgs.h"
+#include "Misc/Parse.h"
 
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
 bool ATrainingPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     if (Params.Key == EKeys::Equals && NanamiTrainingGM::IsAllowed(GetPawn()))
     {
         if (Params.Event == IE_Pressed)
@@ -37,9 +38,32 @@ bool ATrainingPlayerController::InputKey(const FInputKeyEventArgs& Params)
         }
         return true;
     }
+    if (GMPanel) return Super::InputKey(Params);
+#endif
+    // DefaultKeyMap input map 1, operations 137/138/139. BackQuote must
+    // reach gameplay before Slate navigation and the developer console.
+    if (Params.Key == EKeys::Tab || Params.Key == EKeys::Tilde)
+    {
+        if (Params.Key == EKeys::Tab) HandleFocusKey(Params);
+        else if (Params.Event == IE_Pressed) ReleaseFocus();
+        return true;
+    }
+    if (Params.Key == EKeys::Gamepad_RightThumbstick || Params.Key == EKeys::Gamepad_LeftThumbstick)
+    {
+        const bool bChord = IsInputKeyDown(EKeys::Gamepad_LeftTrigger);
+        if (Params.Key == EKeys::Gamepad_RightThumbstick && (bChord || HeldFocusKey == Params.Key))
+            HandleFocusKey(Params);
+        else if (Params.Event == IE_Pressed)
+        {
+            if (bChord) ReleaseFocus();
+            else if (Params.Key == EKeys::Gamepad_RightThumbstick) Recenter();
+        }
+        if (bChord || Params.Key == EKeys::Gamepad_RightThumbstick) return true;
+    }
     return Super::InputKey(Params);
 }
 
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
 void ATrainingPlayerController::OpenGMPanel()
 {
     auto* Viewport = GetWorld()->GetGameViewport();
@@ -79,18 +103,25 @@ void ATrainingPlayerController::CloseGMPanel()
     GMPanel.Reset();
 }
 
+#endif
+
 void ATrainingPlayerController::OnUnPossess()
 {
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     CloseGMPanel();
+#endif
+    RemoveOpponents();
     Super::OnUnPossess();
 }
 
 void ATrainingPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 {
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     CloseGMPanel();
+#endif
+    RemoveOpponents();
     Super::EndPlay(Reason);
 }
-#endif
 
 // 视角输入由训练关卡的控制器处理，角色仍由自己的 Enhanced Input 映射接收普攻。
 void ATrainingPlayerController::SetupInputComponent()
@@ -178,6 +209,10 @@ void ATrainingPlayerController::UpdateRotation(float DeltaTime)
         bInitializeOrbit = false;
         if (FParse::Param(FCommandLine::Get(), TEXT("NanamiTarget")) || FParse::Param(FCommandLine::Get(), TEXT("NanamiGardener"))) PlaceTarget();
     }
+    UpdateFocusHold();
+    UpdateSelection(NanamiTargeting::ECommand::None);
+    UpdateCastTurn();
+    UpdateFocusCamera(DeltaTime);
     Super::UpdateRotation(DeltaTime);
 }
 
@@ -186,6 +221,7 @@ void ATrainingPlayerController::OrbitYaw(float Delta)
 {
     if (!IsLookInputIgnored())
     {
+        if (!FMath::IsNearlyZero(Delta)) ViewOverrideUntil = GetWorld()->GetTimeSeconds() + .5;
         RotationInput.Yaw += Delta * MouseSensitivity;
     }
 }
@@ -196,6 +232,7 @@ void ATrainingPlayerController::OrbitPitch(float Delta)
     if (!IsLookInputIgnored())
     {
         // MouseY 向上为正，训练镜头使用与水平方向相同的灵敏度。
+        if (!FMath::IsNearlyZero(Delta)) ViewOverrideUntil = GetWorld()->GetTimeSeconds() + .5;
         RotationInput.Pitch += Delta * MouseSensitivity;
     }
 }
@@ -212,42 +249,29 @@ void ATrainingPlayerController::Zoom(FKey Key)
     }
 }
 
-ANanamiTrainingTarget* ATrainingPlayerController::GetTrainingTarget() const
+void ATrainingPlayerController::HandleFocusKey(const FInputKeyEventArgs& Params)
 {
-    return Target.Get();
-}
-
-void ATrainingPlayerController::ToggleTarget()
-{
-    if (Target.IsValid())
+    if (Params.Event == IE_Pressed)
     {
-        Target->Destroy();
-        Target.Reset();
+        HeldFocusKey = Params.Key;
+        FocusPressedAt = GetWorld()->GetTimeSeconds();
+        TapFocus();
     }
-    else PlaceTarget();
-}
-
-void ATrainingPlayerController::ToggleSparring()
-{
-    if (Target.IsValid()) Target->SetSparring(!Target->IsSparring());
-}
-
-void ATrainingPlayerController::PulseTarget()
-{
-    if (Target.IsValid()) Target->QueuePulse();
-}
-
-void ATrainingPlayerController::PlaceTarget()
-{
-    ACharacter* CharacterPawn = GetCharacter();
-    if (!CharacterPawn || !IsLocalPlayerController() || GetNetMode() != NM_Standalone ||
-        !GetWorld()->GetMapName().EndsWith(TEXT("L_NanamiTraining"))) return;
-    if (!Target.IsValid())
+    else if (Params.Event == IE_Released && HeldFocusKey == Params.Key)
     {
-        FActorSpawnParameters Params;
-        Params.Owner = this;
-        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        Target = GetWorld()->SpawnActor<ANanamiTrainingTarget>(Params);
+        UpdateFocusHold();
+        HeldFocusKey = EKeys::Invalid;
     }
-    if (Target.IsValid()) Target->Place(*CharacterPawn);
+}
+
+void ATrainingPlayerController::UpdateFocusHold()
+{
+    if (HeldFocusKey.IsValid() && GetWorld()->GetTimeSeconds() - FocusPressedAt >= NanamiTargeting::HoldSeconds)
+        ReleaseFocus();
+}
+
+void ATrainingPlayerController::FlushPressedKeys()
+{
+    HeldFocusKey = EKeys::Invalid;
+    Super::FlushPressedKeys();
 }

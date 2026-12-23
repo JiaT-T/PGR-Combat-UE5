@@ -192,7 +192,7 @@ FVector APGRCombatCharacter::GetWorldMoveDirection(FVector2D Axis) const
 }
 
 // Enhanced Input 在派发回调前已计算这帧的方向，方向键和闪避键可以同帧按下。
-FVector APGRCombatCharacter::GetDodgeInputDirection() const
+FVector APGRCombatCharacter::GetCombatMoveDirection() const
 {
     const APlayerController* Player = Cast<APlayerController>(Controller);
     const UEnhancedPlayerInput* Input = Player ? Cast<UEnhancedPlayerInput>(Player->PlayerInput) : nullptr;
@@ -209,9 +209,8 @@ FTransform APGRCombatCharacter::OrientDodgeRootMotion(const FTransform& WorldMot
     {
         if (Combat->GetActiveInstanceId() && !Combat->IsDodging())
         {
-            if (const auto* PC = Cast<ATrainingPlayerController>(GetController()))
-                if (const auto* Target = PC->GetTrainingTarget())
-                    return Target->LimitAttackTravel(WorldMotion);
+            if (auto* PC = Cast<ATrainingPlayerController>(GetController()))
+                return PC->ApplyAttackTravel(WorldMotion);
         }
         return WorldMotion;
     }
@@ -226,8 +225,13 @@ FTransform APGRCombatCharacter::OrientDodgeRootMotion(const FTransform& WorldMot
 }
 
 // 仅在常态移动交给动作时清一次本帧输入和水平惯性，连段保留原有根运动衔接。
-void APGRCombatCharacter::OnCombatActionChanged(FName, int64, ECombatActionEvent)
+void APGRCombatCharacter::OnCombatActionChanged(FName Action, int64 InstanceId, ECombatActionEvent Event)
 {
+    if (Event == ECombatActionEvent::Started && Combat->GetActiveInstanceId() == InstanceId)
+    {
+        if (auto* PC = Cast<ATrainingPlayerController>(GetController()))
+            PC->OnCastStarted(Action, InstanceId);
+    }
     UCharacterMovementComponent* Movement = GetCharacterMovement();
     const bool bActionActive = Combat->GetActiveInstanceId() != 0;
     if (bActionActive && Movement->bOrientRotationToMovement)
@@ -250,7 +254,7 @@ void APGRCombatCharacter::OnCombatActionChanged(FName, int64, ECombatActionEvent
 void APGRCombatCharacter::OnCombatInput(ECombatCommand Command, ECombatInputPhase Phase)
 {
     const FVector Direction = Command == ECombatCommand::Dodge && Phase == ECombatInputPhase::Pressed
-        ? GetDodgeInputDirection() : FVector::ZeroVector;
+        ? GetCombatMoveDirection() : FVector::ZeroVector;
     ICombatInputHandler* Handler = FindComponentByInterface<ICombatInputHandler>();
     if (!Handler || !Handler->HandleCombatInput(Command, Phase, Direction))
     {

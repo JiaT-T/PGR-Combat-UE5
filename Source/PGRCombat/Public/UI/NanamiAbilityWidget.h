@@ -23,12 +23,12 @@ struct FNanamiOrbState;
 // Keep Alt and the gameplay keys on the viewport while Slate captures the pointer.
 // Giving the yellow button keyboard focus flushes held keys and ends a hold on mouse-down.
 UCLASS(Transient, NotBlueprintable)
-class UNanamiYellowOrbButton final : public UButton
+class UNanamiHudButton final : public UButton
 {
     GENERATED_BODY()
 
 public:
-    explicit UNanamiYellowOrbButton(const FObjectInitializer& Initializer) : Super(Initializer)
+    explicit UNanamiHudButton(const FObjectInitializer& Initializer) : Super(Initializer)
     {
         InitIsFocusable(false);
     }
@@ -53,6 +53,11 @@ protected:
     virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& Geometry, const FSlateRect& Cull,
         FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style, bool bEnabled) const override;
     virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+    virtual FReply NativeOnTouchStarted(const FGeometry& Geometry, const FPointerEvent& Event) override;
+    virtual FReply NativeOnTouchEnded(const FGeometry& Geometry, const FPointerEvent& Event) override;
+    virtual FReply NativeOnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
+    virtual FReply NativeOnMouseButtonUp(const FGeometry& Geometry, const FPointerEvent& Event) override;
+    virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent& Event) override;
 
 private:
     // 按可容纳的宽高选择统一比例，并扣除视口已施加的 DPI 缩放。
@@ -109,6 +114,21 @@ private:
     UPROPERTY() TArray<TObjectPtr<UTexture2D>> AffixTextures;
     FVector2D EnemyArmorCenter = FVector2D::ZeroVector;
     void ConfigureEnemy(UCanvasPanel& Root);
+    void ConfigureFocus();
+    bool InFocusBackground(const FVector2D& ScreenPoint) const;
+    FReply BackgroundPointer(const FPointerEvent& Event, bool bDown);
+    bool bFocusOnBackground = false;
+    int32 FocusPointer = INDEX_NONE;
+    void RefreshFocus(float DeltaTime);
+    UFUNCTION() void OnFocusPressed();
+    UFUNCTION() void OnFocusReleased();
+    UFUNCTION() void OnFocusClicked();
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> FocusBackground;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> FocusGlyph;
+    UPROPERTY(Transient) TObjectPtr<UButton> FocusButton;
+    double FocusDownAt = -1.;
+    float FocusPressedAlpha = 0.f;
+    bool bFocusClick = false;
     void RefreshEnemy(const ANanamiTrainingTarget* Target);
     void ConfigureStatus();
     void RefreshStatus();

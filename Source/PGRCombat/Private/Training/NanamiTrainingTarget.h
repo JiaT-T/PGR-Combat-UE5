@@ -43,6 +43,9 @@ class ANanamiTrainingTarget : public AActor
 public:
     ANanamiTrainingTarget();
     void Place(ACharacter& Player);
+    void SetSlot(int32 Value) { Slot = Value; }
+    int32 GetSlot() const { return Slot; }
+    FVector HitCase() const;
     void SetSparring(bool bEnabled);
     void QueuePulse();
     AGardenerOpponent* GetGardener() const { return Gardener; }
@@ -74,6 +77,7 @@ private:
     bool PlaceGardener(const FVector& At);
     void UpdateOpponent(float Dt);
     UPROPERTY() TObjectPtr<AGardenerOpponent> Gardener;
+    int32 Slot = 0;
     int32 CurrentMissile = 0;
     FVector ImpactForward = FVector::ForwardVector;
     FVector ImpactCenter = FVector::ZeroVector;
@@ -124,7 +128,7 @@ private:
     void ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordinal);
     void Contact(const NanamiStrike::FWindow& Window, int32 Frame, int32 Index, const FTransform& Emitter);
     void ReleaseImpact();
-    void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied);
+    void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied, bool bMark);
     NanamiStrike::FUltimateLag Lag;
     float ReceiverRate = 1.f;
     bool bCinematic = false;

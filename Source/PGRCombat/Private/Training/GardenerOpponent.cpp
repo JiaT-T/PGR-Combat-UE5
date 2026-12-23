@@ -401,7 +401,7 @@ void AGardenerOpponent::React(const FBlow* B, bool bKilled)
         if (bDeathEffectRequested && !bPausedForCamera && Player.IsValid())
         {
             if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>())
-                Fx->PlayReceiverDeath(Feet(), GetActorQuat());
+                Fx->PlayReceiverDeath(CastChecked<ANanamiTrainingTarget>(GetOwner())->GetSlot(), Feet(), GetActorQuat());
         }
         Hull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Reaction = nullptr;

@@ -1,4 +1,5 @@
 #include "Camera/TrainingCamera.h"
+#include "Camera/TrainingPlayerController.h"
 #include "TrainingBloomSubsystem.h"
 #include "Camera/TrainingCameraCurveProvider.h"
 #include "Misc/PackageName.h"
@@ -157,6 +158,10 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
         return;
     }
 
+    const FVector Unfocused = OutResult.Location;
+    if (const auto* PC = Cast<ATrainingPlayerController>(Character->GetController()))
+        PC->ApplyFocusView(OutResult);
+    const bool bFocused = !Unfocused.Equals(OutResult.Location);
     const double Rise = Mesh->GetSocketLocation(FocusBone).Z - Character->GetActorLocation().Z;
     const double Lift = FMath::Max(0.0, Rise - GroundClearance) * 0.65;
     OutResult.Location.Z += Lift;
@@ -206,7 +211,7 @@ void UTrainingCameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& 
 
     // 构图修正在弹簧臂避障之后发生，最终取景点也要与地面和场景保持相机探针的间距。
     const auto* Arm = Cast<USpringArmComponent>(GetOwner()->GetRootComponent()->GetAttachParent());
-    if (Arm && Arm->bDoCollisionTest && (Pullback > 0.0 || Lift > 0.0))
+    if (Arm && Arm->bDoCollisionTest && (Pullback > 0.0 || Lift > 0.0 || bFocused))
     {
         const FVector Pivot = Arm->GetComponentLocation() + Arm->TargetOffset;
         FCollisionQueryParams Query(SCENE_QUERY_STAT(TrainingCameraFraming), false, Character);

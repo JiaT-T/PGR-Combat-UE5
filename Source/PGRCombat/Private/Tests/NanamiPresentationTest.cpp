@@ -21,6 +21,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -1150,6 +1151,8 @@ namespace NanamiPresentation
             });
         }
 
+#include "Tests/NanamiFocusScenarios.inl"
+
         void GardenMark()
         {
             GardenReady();
@@ -2044,6 +2047,22 @@ namespace NanamiPresentation
     IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiShow##Name, "PGR.Presentation." #Name, EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter) \
     bool FNanamiShow##Name::RunTest(const FString&) { return NanamiPresentation::Run(*this, &NanamiPresentation::FReplay::Name); }
 
+NANAMI_SHOW_CASE(FocusSmart)
+NANAMI_SHOW_CASE(FocusGroup)
+NANAMI_SHOW_CASE(FocusPointer)
+    NANAMI_SHOW_CASE(FocusSpar)
+    NANAMI_SHOW_CASE(FocusKnockout)
+    NANAMI_SHOW_CASE(FocusBlank)
+    NANAMI_SHOW_CASE(FocusTravel)
+    NANAMI_SHOW_CASE(FocusBlue)
+    NANAMI_SHOW_CASE(FocusHeavy)
+    NANAMI_SHOW_CASE(FocusRange)
+    NANAMI_SHOW_CASE(FocusDirection)
+    NANAMI_SHOW_CASE(FocusPad)
+    NANAMI_SHOW_CASE(FocusCinema)
+    NANAMI_SHOW_CASE(FocusModes)
+    NANAMI_SHOW_CASE(FocusLoss)
+    NANAMI_SHOW_CASE(FocusArea)
 NANAMI_SHOW_CASE(GardenReceive)
 NANAMI_SHOW_CASE(GardenInterrupt)
 NANAMI_SHOW_CASE(CombatScreen)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameFramework/PlayerController.h"
+#include "Training/NanamiTargeting.h"
 #include "TrainingPlayerController.generated.h"
 
 UCLASS()
@@ -10,15 +11,23 @@ class PGRCOMBAT_API ATrainingPlayerController : public APlayerController
 
 public:
     class ANanamiTrainingTarget* GetTrainingTarget() const;
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+    ANanamiTrainingTarget* GetDisplayTarget() const;
+    ANanamiTrainingTarget* GetFocusTarget() const;
+    ANanamiTrainingTarget* GetOpponent(int32 Slot) const;
+    const NanamiTargeting::FSelection& GetSelection() const { return Selection; }
+    void ResetOpponents();
+    void OnOpponentDefeated(int32 Slot);
+    void OnCastStarted(FName Action, int64 InstanceId);
+    FTransform ApplyAttackTravel(const FTransform& WorldMotion);
+    void TapFocus();
+    void ReleaseFocus();
+    void ApplyFocusView(struct FMinimalViewInfo& View) const;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
-#endif
+    virtual void FlushPressedKeys() override;
 
 protected:
-#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
     virtual void OnUnPossess() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
-#endif
     // 在本地开发版训练场设置所控角色的真实必杀能量，便于检查边界和余量。
     UFUNCTION(Exec, meta = (DevelopmentOnly))
     void NanamiSP(int32 Points);
@@ -30,7 +39,31 @@ protected:
     virtual void UpdateRotation(float DeltaTime) override;
 
 private:
-    TWeakObjectPtr<ANanamiTrainingTarget> Target;
+    TArray<TWeakObjectPtr<ANanamiTrainingTarget>> Opponents;
+    NanamiTargeting::FSelection Selection;
+    void RemoveOpponents();
+    void ResetSelection();
+    void UpdateSelection(NanamiTargeting::ECommand Command);
+    void UpdateFocusCamera(float DeltaTime);
+    void UpdateCastTurn();
+    bool CastCursor(double& Time);
+    NanamiTargeting::FCastTravel Travel;
+    void UpdateFocusMarker();
+    void Recenter();
+    void HandleFocusKey(const FInputKeyEventArgs& Params);
+    void UpdateFocusHold();
+    FKey HeldFocusKey;
+    double FocusPressedAt = 0.;
+    int64 CastId = 0;
+    int32 CastSlot = INDEX_NONE;
+    FName CastSection;
+    double PreviousCastTime = 0.;
+    double FocusAlpha = 0.;
+    FVector CachedAnchor = FVector::ZeroVector;
+    FVector CachedSpan = FVector::ZeroVector;
+    bool bHasFraming = false;
+    double ViewOverrideUntil = -1.;
+    bool bRecenter = false;
     void ToggleTarget();
     void PlaceTarget();
     void ToggleSparring();

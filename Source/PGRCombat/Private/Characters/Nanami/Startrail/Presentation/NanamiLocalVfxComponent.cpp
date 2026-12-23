@@ -1387,7 +1387,13 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     {
         FPlayback& Fx = Active[I];
         const double PreviousAge = Fx.Age;
-        if (Fx.Cue.Clip == StarField && FieldSource.IsValid())
+        if (Fx.FocusStart >= 0.)
+        {
+            Fx.Age = FMath::Max(0., GetWorld()->GetTimeSeconds() - Fx.FocusStart);
+            // Bian00 is an entrance only. Repeat the stable Bian01/glow interval.
+            if (Fx.bFocusLoop && Fx.Age >= 2.) Fx.Age = 1. + FMath::Fmod(Fx.Age, 1.);
+        }
+        else if (Fx.Cue.Clip == StarField && FieldSource.IsValid())
             Fx.Age = GetWorld()->GetTimeSeconds() - FieldSource->GetFieldStart();
         else
             Fx.Age += DeltaTime;
