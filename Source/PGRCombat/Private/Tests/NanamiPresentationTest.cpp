@@ -610,7 +610,55 @@ namespace NanamiPresentation
             Wait(.25);
         }
 
-        void PlayUltimates(bool bInterrupt)
+        // Exercise the actual viewport, including the camera manager and aspect constraint.
+        void ExpectFace(float Start, float End, const TCHAR* ShotName)
+        {
+            Steps.Add([this, Start, End, ShotName, Samples = 0]() mutable {
+                const float Time = Motion->GetActionMontagePosition();
+                if (Time < Start) return false;
+                if (Time > End)
+                {
+                    Check(Samples > 0, *FString::Printf(TEXT("%s both eyes in frame, samples=%d"), ShotName, Samples));
+                    return true;
+                }
+                int32 Width = 0, Height = 0;
+                PC->GetViewportSize(Width, Height);
+                const FTransform Head = Pawn->GetMesh()->GetSocketTransform(TEXT("Bip001Head"));
+                // Atk52Bip001Head/gua in head-local metres, mirrored to bound both eyes.
+                for (double Side : {-0.0386, 0.0386})
+                {
+                    const FVector Eye = Head.TransformPosition(FVector(-0.0443, 0.0467, Side));
+                    FVector2D Pixel = FVector2D::ZeroVector;
+                    if (!PC->ProjectWorldLocationToScreen(Eye, Pixel) ||
+                        Pixel.X < .07 * Width || Pixel.X > .93 * Width || Pixel.Y < .05 * Height || Pixel.Y > .95 * Height)
+                    {
+                        Check(false, *FString::Printf(TEXT("%s eye outside margin at %.4f, %s in %dx%d"),
+                            ShotName, Time, *Pixel.ToString(), Width, Height));
+                        return true;
+                    }
+                }
+                if (Samples == 0) Capture(ShotName);
+                ++Samples;
+                return false;
+            });
+        }
+
+        void UltimateFraming()
+        {
+            if (FParse::Param(FCommandLine::Get(), TEXT("NanamiGardener")))
+            {
+                GardenReady();
+                Do([this]() {
+                    // Face a close target from an angle so its collision limits the sword lunge.
+                    MoveEnemy(0, Pawn->GetActorForwardVector().RotateAngleAxis(55., FVector::UpVector), 115.);
+                    FocusTap();
+                    CheckFocus(0, true);
+                });
+            }
+            PlayUltimates(false, true);
+        }
+
+        void PlayUltimates(bool bInterrupt, bool bCheckFraming = false)
         {
             // Compare the actual camera cache to the pre-cast view. Screen effects on
             // the HUD's post-process volumes are independent of this base grade.
@@ -648,6 +696,15 @@ namespace NanamiPresentation
                 }
                 Do([this]() { Combat->SetUltimateSP(80); });
                 Tap(EKeys::R, bAxe ? TEXT("Attack52") : TEXT("Attack51"));
+                if (bCheckFraming)
+                {
+                    if (bAxe) ExpectFace(1.10f, 1.96f, TEXT("axe-eyes"));
+                    else
+                    {
+                        ExpectFace(.65f, 1.05f, TEXT("sword-profile"));
+                        ExpectFace(3.80f, 4.38f, TEXT("sword-eyes"));
+                    }
+                }
                 // Interrupt inside the original colour/outline pass as well as
                 // exercising the long recovery after the camera returns to follow.
                 Frame(bAxe ? 3.65f : 5.5f, bAxe ? TEXT("axe-effect") : TEXT("sword-effect"));
@@ -2116,6 +2173,7 @@ NANAMI_SHOW_CASE(Chain)
 NANAMI_SHOW_CASE(Rotation)
 NANAMI_SHOW_CASE(AxeImpact)
 NANAMI_SHOW_CASE(AxeImpactCancel)
+NANAMI_SHOW_CASE(UltimateFraming)
 NANAMI_SHOW_CASE(UltimatePost)
 NANAMI_SHOW_CASE(UltimateInterrupt)
 #undef NANAMI_SHOW_CASE

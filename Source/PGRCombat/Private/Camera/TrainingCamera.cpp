@@ -385,14 +385,17 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
             Pivot = Mesh->GetSocketLocation(TEXT("Bip001"));
             Pivot.Z = Character.GetActorLocation().Z - Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 120.0;
         }
+        else if (Montage->Montage)
+        {
+            // 原轨相对动作第 0 帧。首次取景时盾斧已经后撤，贴身出招时目标也可能挡住根位移。
+            // 从同一时刻的胶囊位置扣除动画原定的水平位移，让机位随实际受阻量平移。
+            const FTransform RootMotion = Montage->Montage->ExtractRootMotionFromTrackRange(0.f, Time, FAnimExtractContext());
+            const FVector Travel = RootMotion.GetTranslation() * Character.GetAnimRootMotionTranslationScale();
+            Pivot = Character.GetActorLocation() - Mesh->GetComponentTransform().TransformVector(Travel);
+            Pivot.Z = CameraPreviewStart.Z;
+        }
         CameraPreviewPosition = Pivot + CameraPreviewHeading.RotateVector(FMath::Lerp(A.LocalPosition, B.LocalPosition, T));
         CameraPreviewRotation = CameraPreviewHeading * FQuat::Slerp(A.LocalRotation, B.LocalRotation, T);
-        if (Action == FName(TEXT("Attack52")))
-        {
-            // 保留原轨朝向与焦距；仅补偿 UE 盾斧动画在窄 FOV 特写段的局部构图偏移。
-            const float Closeup = FMath::SmoothStep(1.04f, 1.19f, Time) * (1.f - FMath::SmoothStep(1.95f, 2.17f, Time));
-            CameraPreviewPosition += CameraPreviewRotation.RotateVector(FVector(0.0, 28.0, -10.0)) * Closeup;
-        }
         int32 Width = 0, Height = 0;
         if (const APlayerController* Player = Cast<APlayerController>(Character.GetController()))
         {
@@ -401,7 +404,12 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
         const double Ratio = View.bConstrainAspectRatio || Height <= 0
             ? FMath::Max(0.01, double(View.AspectRatio)) : double(Width) / Height;
         const float Vertical = FMath::Lerp(A.VerticalFov, B.VerticalFov, T);
-        CameraPreviewHorizontalFov = FMath::RadiansToDegrees(2.0 * FMath::Atan(Ratio * FMath::Tan(FMath::DegreesToRadians(Vertical * 0.5))));
+        // 两段演示为 960×432。特写用原画幅的水平视野保住两侧，回到较宽的
+        // 23.141° 镜头前恢复按屏幕换算。两个角度来自原轨垂直 FOV 的平台段。
+        constexpr double DemoAspect = 960.0 / 432.0;
+        const double LensAspect = Action == TEXT("Attack42") ? Ratio :
+            FMath::Lerp(FMath::Max(Ratio, DemoAspect), Ratio, FMath::SmoothStep(11.329f, 23.141f, Vertical));
+        CameraPreviewHorizontalFov = FMath::RadiansToDegrees(2.0 * FMath::Atan(LensAspect * FMath::Tan(FMath::DegreesToRadians(Vertical * 0.5))));
         CameraPreviewLastWeight = Weight;
     }
     else
