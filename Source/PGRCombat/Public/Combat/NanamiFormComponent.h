@@ -63,6 +63,10 @@ public:
 
     // Retain the qualifying action so VFX can query it after starlight has been spent.
     bool IsEnhancedAxeAction(int64 InstanceId) const;
+    void RecordDodgeBranch(FName Previous, float Position);
+    UFUNCTION(BlueprintPure, Category = "Form")
+    FName GetAxeDodgeFollowUp() const;
+    bool IsFirstSeparation() const { return HoldInstanceId && bFirstSeparation; }
 
     UFUNCTION(BlueprintPure, Category = "Form")
     int32 GetOverload() const { return Overload; }
@@ -171,7 +175,7 @@ private:
     TSoftClassPtr<AGameModeBase> StarlightFreeTapTrainingMode;
     // 训练用输入阈值，单位为游戏秒。
     UPROPERTY(EditDefaultsOnly, Category = "Yellow Orb", meta = (ClampMin = "0.01", Units = "s"))
-    float HoldThresholdSeconds = 0.30f;
+    float HoldThresholdSeconds = 0.25f; // 1015740, 5 logical frames
 
     void BeginMarkerTracking();
     void EndMarkerTracking();
@@ -218,6 +222,10 @@ private:
     FTimerHandle EmblemGrantTimer;
     FTimerHandle EmblemExpiryTimer;
     bool bExitRequested = false;
+    bool bFirstSeparation = false;
+    bool bReleasePending = false;
+    FName DodgeFollowUp = NAME_None;
+    double DodgeFollowUpEnd = 0.;
     bool bAdvancingHold = false;
     bool bSkippedWindup = false;
     bool bSeparated = false;

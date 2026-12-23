@@ -30,6 +30,9 @@ public:
     // 失去输入控制权时同时丢弃缓存与尚未确认的长按。
     void CancelPlayerInput();
 
+    // 只允许已经确认的格挡替换命中时的起手实例。
+    bool StartGuardResponse(int64 OpeningInstance);
+
     // 取消挂在当前实例上的提前输入，角色失去控制时也要清理。
     void ClearBufferedInput();
     void CancelBufferedYellowHold();
@@ -37,6 +40,7 @@ public:
     // 当前实例锁定普通打断与移动，专用窗口由对应入口检查。
     UFUNCTION(BlueprintPure, Category = "Combat")
     bool IsActionLocked() const;
+    bool CanQueueSignalOrb() const;
 
     // 当前动作是否配置了接普攻的专用窗口，供脚本选择当前形态的首段。
     UFUNCTION(BlueprintPure, Category = "Combat")
@@ -185,7 +189,7 @@ private:
     TObjectPtr<UCombatScriptSubsystem> ScriptHost = nullptr;
 
     UPROPERTY(EditDefaultsOnly, Category = "Combat|Input", meta = (ClampMin = "0.01", Units = "s"))
-    float BasicHoldThresholdSeconds = 0.30f;
+    float BasicHoldThresholdSeconds = 0.25f; // 1015740, five 20 Hz frames
 
     UPROPERTY(EditDefaultsOnly, Category = "Combat|Ultimate", meta = (ClampMin = "1"))
     int32 UltimateSPCost = 80;

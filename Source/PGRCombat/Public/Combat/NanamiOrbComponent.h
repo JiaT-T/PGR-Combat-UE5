@@ -73,7 +73,7 @@ public:
     UFUNCTION(BlueprintNativeEvent, BlueprintPure, Category = "Orbs|Guard")
     bool HasGuardOpportunity(ENanamiOrbColor Color) const;
     virtual bool HasGuardOpportunity_Implementation(ENanamiOrbColor Color) const;
-    bool TryGuardContact(const AActor* Source, int32 MissileId = 0);
+    bool TryGuardContact(AActor* Source, int32 MissileId = 0);
     bool HasCrystalProtection() const;
 
     // 将脚本计算出的信号球结算一次应用到仍有效的动作实例。

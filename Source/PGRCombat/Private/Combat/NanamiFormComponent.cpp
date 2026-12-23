@@ -175,6 +175,31 @@ bool UNanamiFormComponent::IsEnhancedAxeAction(int64 InstanceId) const
     return InstanceId != 0 && InstanceId == AxeInstanceId && bAxeQualified;
 }
 
+// Behavior 180800, 64618–64630. Only the axe dodges (130843/44) retain a
+// combo. 190856 marks the last eligible step independently of its resource cost.
+void UNanamiFormComponent::RecordDodgeBranch(FName Previous, float Position)
+{
+    if (WeaponForm != ENanamiWeaponForm::ShieldAxe) return;
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (Now >= DodgeFollowUpEnd) DodgeFollowUp = NAME_None;
+    constexpr int32 ResumeFrames[] = {5, 17, 14, 17};
+    static_assert(UE_ARRAY_COUNT(ResumeFrames) == UE_ARRAY_COUNT(AxeSteps));
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(AxeSteps); ++Index)
+    {
+        if (Previous != AxeSteps[Index].Action) continue;
+        const bool bPassed = Position * 20.f + UE_KINDA_SMALL_NUMBER >= ResumeFrames[Index];
+        DodgeFollowUp = AxeSteps[(Index + int32(bPassed)) % UE_ARRAY_COUNT(AxeSteps)].Action;
+        break;
+    }
+    DodgeFollowUpEnd = Now + 2.; // 190853, refreshed on the second dodge
+}
+
+FName UNanamiFormComponent::GetAxeDodgeFollowUp() const
+{
+    return WeaponForm == ENanamiWeaponForm::ShieldAxe && GetWorld() &&
+        GetWorld()->GetTimeSeconds() < DodgeFollowUpEnd ? DodgeFollowUp : NAME_None;
+}
+
 void UNanamiFormComponent::BeginAxeAction(FName ActionId, int64 InstanceId)
 {
     if (WeaponForm != ENanamiWeaponForm::ShieldAxe)
@@ -341,6 +366,13 @@ void UNanamiFormComponent::AdvanceHold()
     if (!bSkippedWindup && Motion->GetCurrentActionSection() == HoldWindup)
         bSkippedWindup = Motion->AdvanceWithinActionSection(HoldWindup, 6.f / 20.f);
 
+    // 1015852–1015862: releasing during a windup waits for the matching rush.
+    // Leave on its first frame, before any new fuel or damage is due.
+    if (bReleasePending && (Motion->GetCurrentActionSection() == HoldFirst || Motion->GetCurrentActionSection() == HoldSecond))
+    {
+        RequestYellowExit();
+        return;
+    }
     const float Position = Motion->GetActionMontagePosition();
     const auto UnitsDue = [this, Position](FName Section)
     {
@@ -374,6 +406,9 @@ void UNanamiFormComponent::SettleSeparation()
         || Motion->GetCurrentActionSection() != Separation || Motion->GetExitSection() != Separation) return;
     bSeparated = true;
     bExitRequested = true;
+    // 130828 and 130835 both use Attack48. CastTime decides normal recovery;
+    // 1015894 / 1015892 separately allow the ultimate from frames 10 / 14.
+    Motion->SetExitWindows(bFirstSeparation ? .5f : 1.3f, bFirstSeparation ? .5f : .7f);
     SetComponentTickEnabled(false);
     // 收势奖励 180856 与首次切形 180854 互不消费。只在实际进入 Attack48 时结算。
     bEnhancedSeparation = bSeparationRewardReady;
@@ -455,7 +490,7 @@ bool UNanamiFormComponent::HandleCombatInput(ECombatCommand Command, ECombatInpu
 // 每次真正的按下只建立一个计时器，收刀期间忽略新的手势。
 void UNanamiFormComponent::PressYellow(bool bFromHud)
 {
-    if (!Combat || Combat->IsReacting() || Combat->IsActionLocked() || bYellowPressed || HoldInstanceId != 0)
+    if (!Combat || Combat->IsReacting() || !Combat->CanQueueSignalOrb() || bYellowPressed || (HoldInstanceId && !bSeparated))
     {
         return;
     }
@@ -522,6 +557,14 @@ void UNanamiFormComponent::RequestYellowExit()
     // 跳段前只补到松手时的游标，避免把 Jump 到 Attack48 误当作完整播完两段。
     AdvanceHold();
     if (bExitRequested || Combat->GetActiveInstanceId() != HoldInstanceId) return;
+    const FName Section = Motion->GetCurrentActionSection();
+    if (Section != HoldFirst && Section != HoldSecond && Section != Separation)
+    {
+        bReleasePending = true;
+        return;
+    }
+    bReleasePending = false;
+    bFirstSeparation = Section == HoldFirst;
     bExitRequested = Motion->JumpForwardToActionSection(Motion->GetExitSection());
     SettleSeparation();
 }
@@ -537,6 +580,7 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         }
         // 广播可能重入；先认领实例，再写资源或发送资源变更通知。
         LastStartedInstanceId = InstanceId;
+        if (!Combat->IsDodging()) DodgeFollowUp = NAME_None;
         if (ActionId == SwordUltimate || ActionId == AxeUltimate)
         {
             UltimateInstanceId = InstanceId;
@@ -563,6 +607,7 @@ void UNanamiFormComponent::OnActionChanged(FName ActionId, int64 InstanceId, ECo
         else if (ActionId == YellowHold)
         {
             HoldInstanceId = InstanceId;
+            bFirstSeparation = bReleasePending = false;
             bExitRequested = bSkippedWindup = bSeparated = bEnhancedSeparation = false;
             HoldUnits = 0;
             if (bHasBlazingEmblem)
@@ -623,6 +668,7 @@ void UNanamiFormComponent::ResetTrainingForm()
     FieldCast = 0;
     FieldExpiresAt = EmberExpiresAt = 0.;
     OnUltimateFieldChanged.Broadcast();
+    DodgeFollowUp = NAME_None;
     bBurningField = bHeavySettled = bHeavyFullStar = bEnhancedSeparation = false;
     HeavySpent = HoldUnits = PendingAxeUltimateStacks = CastAxeUltimateStacks = UltimateSkillId = 0;
     bFirstSwitch = bFirstUltimate = bFirstEnhancedFourth = bSeparationRewardReady = true;
@@ -683,7 +729,11 @@ void UNanamiFormComponent::SetWeaponForm(ENanamiWeaponForm NewForm)
     {
         WeaponForm = NewForm;
         FormShield = NewForm == ENanamiWeaponForm::ShieldAxe && Combat ? Combat->GetMaxLife() * .30f : 0.f;
-        if (NewForm == ENanamiWeaponForm::SwordShield) PendingAxeUltimateStacks = 0;
+        if (NewForm == ENanamiWeaponForm::SwordShield)
+        {
+            PendingAxeUltimateStacks = 0;
+            DodgeFollowUp = NAME_None;
+        }
         OnResourcesChanged.Broadcast();
         OnWeaponFormChanged.Broadcast(NewForm);
     }

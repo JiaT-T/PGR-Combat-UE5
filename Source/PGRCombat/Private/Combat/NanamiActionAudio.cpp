@@ -113,6 +113,10 @@ namespace
         {TEXT("Attack04"), TEXT("AM_EquippedAttack04"), 130804, 0.f, TEXT("Animation:f0"), 15024005, 18},
         {TEXT("Attack04"), TEXT("AM_EquippedAttack04"), 130804, 0.f, TEXT("SkillEffect:f0"), 15024006, 16},
         {TEXT("Attack04"), TEXT("AM_EquippedAttack04"), 130804, .6f, TEXT("Animation:f18"), 15024007, 15},
+        // Guard enters at skill frame 5 (20 Hz). Clip 6540572572246157504 has
+        // its own PlaySoundByCueId on sample 8 (30 Hz), once per new instance.
+        {TEXT("Attack40"), TEXT("AM_EquippedAttack40"), 130824, 5.f/20.f, TEXT("SkillEffect:f5"), 15024006, 16},
+        {TEXT("Attack40"), TEXT("AM_EquippedAttack40"), 130824, 8.f/30.f, TEXT("Animation:f8"), 13088030, 33},
         {TEXT("Attack11"), TEXT("AM_EquippedAttack11"), 130811, 3.f/20.f, TEXT("ProjectileSpawn:f3"), 15024017, 48},
         {TEXT("Attack11"), TEXT("AM_EquippedAttack11"), 130811, 5.f/20.f, TEXT("SkillEffect:f5"), 15024018, 47},
         {TEXT("Attack12"), TEXT("AM_EquippedAttack12"), 130807, 0.f, TEXT("SkillEffect:f0"), 15024019, 51},
@@ -388,7 +392,8 @@ void NanamiActionAudio::OnStarted(AActor& Owner, FName ActionId, int64 InstanceI
     UAnimInstance* Anim = Character->GetMesh()->GetAnimInstance();
     const UAnimMontage* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
     const FAnimMontageInstance* Playback = Montage ? Anim->GetActiveInstanceForMontage(Montage) : nullptr;
-    if (!Combat || !Playback || !FMath::IsNearlyZero(Playback->GetPosition()))
+    const float Entry = ActionId == TEXT("Attack40") ? 5.f / 20.f : 0.f;
+    if (!Combat || !Playback || !FMath::IsNearlyEqual(Playback->GetPosition(), Entry))
     {
         return;
     }

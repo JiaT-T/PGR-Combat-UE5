@@ -18,6 +18,8 @@ namespace NanamiProtection
     {
         if (Seconds < 0.f) return {};
         const float Frame = Seconds * 20.f + UE_KINDA_SMALL_NUMBER;
+        // 130813 -> state 26 for 0.4 s from the frame-5 entry. 130814 clears it on exit.
+        if (Action == TEXT("Attack40") && Frame >= 5.f && Frame < 13.f) return {0, false, true};
         if (Action == TEXT("Attack42") && Frame < 60.f) return {0, true, true}; // 180851 + 180852
         if (Action == TEXT("YellowSwordToAxe") && Frame < 35.f) return {80, true}; // 180832 + 180836
         if (Action == TEXT("YellowAxeToSword") && Frame < 26.f) return {0, true}; // 180832

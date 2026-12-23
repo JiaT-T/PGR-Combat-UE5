@@ -173,22 +173,25 @@ bool UNanamiOrbComponent::HasGuardOpportunity_Implementation(ENanamiOrbColor Col
           (Color == ENanamiOrbColor::Blue && Action == TEXT("Attack21")))) return false;
     const auto* Motion = GetOwner()->FindComponentByClass<UCombatMotionComponent>();
     const float Position = Motion ? Motion->GetActionMontagePosition() : -1.f;
-    return Position >= 0.f && Position <= 10.f / 20.f + UE_SMALL_NUMBER;
+    // 64241 compares the integer skill frame, including all samples in frame 10.
+    return Position >= 0.f && FMath::FloorToInt(Position * 20.f + UE_KINDA_SMALL_NUMBER) <= 10;
 }
 
-bool UNanamiOrbComponent::TryGuardContact(const AActor* Source, int32 MissileId)
+bool UNanamiOrbComponent::TryGuardContact(AActor* Source, int32 MissileId)
 {
     // 64244/64245 只认 13082404 的耀雷冲击波。其它自伤、环境伤害和空挥不产生磐晶。
     const bool bMarkShockwave = MissileId == 13082404;
     if (!Combat || !IsValid(Source) || (!bMarkShockwave && Source == GetOwner())) return false;
     const auto Color = Combat->GetActiveActionId() == TEXT("Attack11") ? ENanamiOrbColor::Red : ENanamiOrbColor::Blue;
     if (!HasGuardOpportunity(Color)) return false;
-    LastGuardInstance = Combat->GetActiveInstanceId();
+    const int64 Opening = Combat->GetActiveInstanceId();
+    if (!Combat->StartGuardResponse(Opening)) return false;
+    LastGuardInstance = Opening;
     GuardReadyAt = GetWorld()->GetTimeSeconds() + .5;
     const int32 Previous = OrbState.Stars;
     OrbState.Stars = FMath::Min(2, OrbState.Stars + (bMarkShockwave ? 2 : 1));
     if (auto* Defense = GetOwner()->FindComponentByClass<UNanamiDefenseComponent>())
-        Defense->Guarded(bMarkShockwave, OrbState.Stars - Previous);
+        Defense->Guarded(Source, bMarkShockwave, OrbState.Stars - Previous);
     OnOrbStateChanged.Broadcast(OrbState);
     return true;
 }

@@ -1161,12 +1161,14 @@ namespace NanamiPresentation
         void GardenGuard()
         {
             GardenReady();
+            const bool bAudio = FParse::Param(FCommandLine::Get(), TEXT("StrikeMix"));
+            if (bAudio) StartMix();
             Pulse();
             Steps.Add([this]() { return Target()->GetWarningLeft() <= .105f; });
             Tap(EKeys::One, TEXT("Attack11"));
             Steps.Add([this]() { return Garden()->GetContactCount()==1; });
             Do([this]() { Check(Stock()->GetOrbState().Stars==1 && Combat->GetCurrentLife()==Combat->GetMaxLife() &&
-                !Combat->IsReacting(), TEXT("Incoming contact guarded before outgoing hit")); });
+                !Combat->IsReacting() && Action() == TEXT("Attack40"), TEXT("Incoming contact interrupted the opener")); });
             Shot(TEXT("block"));
             Wait(.09);
             Do([this]() {
@@ -1178,8 +1180,10 @@ namespace NanamiPresentation
             });
             Shot(TEXT("guard-effect"));
             Wait(.29);
-            Do([this]() { Check(Target()->GetLostHealth()>0 && Stock()->GetOrbState().Stars==1,
-                TEXT("Player counter retained and only one crystal")); });
+            Do([this]() { Check(Target()->GetLostHealth()>0 && Target()->GetHitCount()==1 && !Target()->HasActiveMark() &&
+                Stock()->GetOrbState().Stars==1 && !Combat->GetUltimateSP(),
+                TEXT("Only 13082403 landed and only one crystal")); });
+            if (bAudio) EndMix();
         }
 
         void GardenRemoval()

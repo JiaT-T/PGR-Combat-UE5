@@ -24,7 +24,8 @@ public:
     UNanamiDefenseComponent();
     static UNanamiDefenseComponent* Attach(ACharacter& Pawn);
     bool AvoidContact(const AActor* Source);
-    void Guarded(bool bShockwave, int32 Added);
+    void Guarded(AActor* Source, bool bShockwave, int32 Added);
+    bool EmitsGuardPulse(int64 Id) const { return Id != 0 && Id == GuardPulseInstance; }
     void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored);
     void EnterMatrix();
     NanamiStrike::FReadout& Readout() { return Feedback; }
@@ -41,6 +42,7 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn) override;
 
 private:
+    int64 GuardPulseInstance = 0;
     NanamiStrike::FReadout Feedback;
     void PlayReaction(bool bDeath, bool bHeavy, float HitDuration, float Rise);
     enum class ELaunch : uint8 { None, Air, Landing, Rising };

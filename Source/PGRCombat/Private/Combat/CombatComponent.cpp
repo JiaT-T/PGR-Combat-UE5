@@ -101,7 +101,7 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     {
         OnDodgeInputPressed.Broadcast();
     }
-    if (bEndingPlay || bInHitReaction || !ScriptHost || !Motion)
+    if (bEndingPlay || bInHitReaction || !ScriptHost || !Motion || Command == ECombatCommand::Guard)
     {
         return ECombatInputResult::Rejected;
     }
@@ -141,15 +141,24 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     const bool bBasicTap = Command == ECombatCommand::BasicAttack
         && (Phase == ECombatInputPhase::Pressed || Phase == ECombatInputPhase::Released);
     const bool bBasicFollowUp = bBasicTap && HasBasicFollowUp();
-    if (bLocked && !bBasicFollowUp)
+    if (bLocked && !bBasicFollowUp && !(IsSignalOrb(Command) && CanQueueSignalOrb()))
     {
         return ECombatInputResult::Rejected;
     }
     if (Command == ECombatCommand::BasicAttack)
     {
-        if (Phase == ECombatInputPhase::Released && BasicPressedAt >= 0.0)
+        if (Phase == ECombatInputPhase::Released)
         {
-            return ReleaseBasicPress();
+            const ECombatInputResult Result = BasicPressedAt >= 0.0
+                ? ReleaseBasicPress() : ECombatInputResult::Ignored;
+            // 1015739 queries a still-held key, including on the first allowed
+            // frame. Releasing early must not fire a delayed smash or a tap.
+            if (BufferedCommand == Command && BufferedPhase == ECombatInputPhase::Held)
+            {
+                ClearBufferedInput();
+                return ECombatInputResult::Ignored;
+            }
+            return Result;
         }
         // 重击只接受收势窗里的新短按，持续按住不能把它再次接成重击。
         if (bLocked && Phase == ECombatInputPhase::Pressed && Motion->GetBasicFollowUpWindow() == ECombatChainWindow::Closed)
@@ -172,22 +181,24 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     if (ActiveInstanceId != 0)
     {
         const bool bHeavy = Command == ECombatCommand::BasicAttack && Phase == ECombatInputPhase::Held;
-        if (bHeavy && ActiveCommand != ECombatCommand::Dodge)
+        if (bHeavy)
         {
-            if (ActiveCommand == Command && Motion->IsInputBufferOpen())
-            {
+            // 1015742–1015752 only protect the four enhanced axe swings. A held
+            // input may wait for that gate, but never jump past another skill.
+            const auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
+            if (!Form || !Form->CanStartAxeHeavy()) return ECombatInputResult::Rejected;
+            if ((ActiveCommand == Command && !Form->IsEnhancedAxeAction(ActiveInstanceId)) || Motion->IsInputBufferOpen())
                 return StartAction(Command, ActionId, ECombatActionEvent::Chained);
-            }
-            // 普攻窗口未到时等待开窗；已过窗或处于其他技能时，等待该实例完整结束。
-            return BufferInput(Command, Phase, ActionId, ActiveCommand == Command && Motion->IsBeforeChainWindow());
+            return Motion->IsBeforeChainWindow() ? BufferInput(Command, Phase, ActionId, true)
+                : ECombatInputResult::Rejected;
         }
         // 角色规则已确认这个按键阶段应当发动动作，战斗层只检查当前动作的窗口。
-        if (ActiveCommand == ECombatCommand::BasicAttack && Command != ActiveCommand)
+        if (!bLocked && ActiveCommand == ECombatCommand::BasicAttack && Command != ActiveCommand)
         {
             return TryInterruptBasicAttack(Command, ActionId);
         }
-        const bool bCanChain = bBasicFollowUp || Command == ActiveCommand || ActiveCommand == ECombatCommand::Dodge
-            || (IsSignalOrb(Command) && IsSignalOrb(ActiveCommand));
+        const bool bCanChain = bBasicFollowUp || bLocked || Command == ActiveCommand || ActiveCommand == ECombatCommand::Dodge
+            || (IsSignalOrb(Command) && (IsSignalOrb(ActiveCommand) || ActiveCommand == ECombatCommand::Guard));
         const ECombatChainWindow Window = bBasicFollowUp ? Motion->GetBasicFollowUpWindow()
             : Motion->GetChainWindow(IsYellowTap(Command, Phase));
         const bool bRestart = bBasicFollowUp && Phase == ECombatInputPhase::Pressed && CanRestartBasicAttack();
@@ -214,8 +225,7 @@ ECombatInputResult UCombatComponent::BeginBasicPress(FName TapAction)
 
     const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
     // 超量达标时也不能抢播 Attack61，否则第六帧会提前扣掉本次崩殛的星芒。
-    const bool bReserveStarsForHold = ActiveInstanceId == 0 && TapAction == TEXT("Attack61") && Form
-        && Form->CanStartAxeHeavy();
+    const bool bReserveStarsForHold = ActiveInstanceId == 0 && Form && Form->CanStartAxeHeavy();
     const bool bIdleLight = ActiveInstanceId == 0 && !TapAction.IsNone() && !bReserveStarsForHold;
     if (bIdleLight)
     {
@@ -250,7 +260,7 @@ ECombatInputResult UCombatComponent::ReleaseBasicPress()
     {
         return ECombatInputResult::Ignored;
     }
-    if (ActiveInstanceId == 0 && TapAction == TEXT("Attack61"))
+    if (ActiveInstanceId == 0 && TapAction == ScriptHost->ResolveAction(this, ECombatCommand::BasicAttack, ECombatInputPhase::Pressed))
     {
         const UNanamiFormComponent* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
         if (Form && Form->GetWeaponForm() == ENanamiWeaponForm::ShieldAxe)
@@ -302,6 +312,11 @@ ECombatInputResult UCombatComponent::BufferInput(ECombatCommand Command, ECombat
 bool UCombatComponent::IsActionLocked() const
 {
     return ActiveInstanceId != 0 && Motion && Motion->RequiresFullPlayback();
+}
+
+bool UCombatComponent::CanQueueSignalOrb() const
+{
+    return !IsActionLocked() || Motion->GetChainWindow() != ECombatChainWindow::Closed;
 }
 
 // 动作配置决定能否跨指令接普攻，空闲或普通动作不继承上一招的窗口。
@@ -615,6 +630,16 @@ ECombatInputResult UCombatComponent::SubmitDodge(FName ActionId, const FVector& 
     return StartAction(ECombatCommand::Dodge, ActionId, ECombatActionEvent::Chained, Direction);
 }
 
+bool UCombatComponent::StartGuardResponse(int64 OpeningInstance)
+{
+    // 130810 OnBeforeBeHit -> 1669, 64251 / 64253. Keep the opening if the
+    // replacement cannot play. A successful start retires all of its queued input.
+    return !bEndingPlay && Motion && OpeningInstance && OpeningInstance == ActiveInstanceId
+        && (ActiveActionId == TEXT("Attack11") || ActiveActionId == TEXT("Attack21"))
+        && StartAction(ECombatCommand::Guard, TEXT("Attack40"), ECombatActionEvent::Interrupted)
+            == ECombatInputResult::Started;
+}
+
 // 先尝试起播，再更新当前实例并通知被替换的动作。
 ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName ActionId, ECombatActionEvent PreviousEvent,
     const FVector& Direction)
@@ -636,6 +661,8 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
     }
     const int64 PreviousInstanceId = ActiveInstanceId;
     const FName PreviousActionId = ActiveActionId;
+    const float DodgeFrom = Command == ECombatCommand::Dodge && PreviousInstanceId
+        ? Motion->GetActionMontagePosition() : -1.f;
     const bool bPreserveBasicHold = PreviousInstanceId != 0 && PreviousEvent == ECombatActionEvent::Chained
         && Command == ECombatCommand::BasicAttack && ActiveCommand == Command && !IsActionLocked();
     const int64 InstanceId = ++LastInstanceId;
@@ -646,6 +673,11 @@ ECombatInputResult UCombatComponent::StartAction(ECombatCommand Command, FName A
         return ECombatInputResult::Rejected;
     }
 
+    if (Command == ECombatCommand::Dodge)
+    {
+        if (auto* Form = GetOwner()->FindComponentByClass<UNanamiFormComponent>())
+            Form->RecordDodgeBranch(PreviousActionId, DodgeFrom);
+    }
     if (bPreserveBasicHold)
     {
         // 前一个按键的缓存刚续段，新按键仍可变成长按，但不能重复确认旧段轻击。
@@ -725,7 +757,12 @@ bool UCombatComponent::ConsumeBufferedInput(ECombatActionEvent PreviousEvent)
     ClearBufferedInput();
     const FName CurrentAction = ScriptHost ? ScriptHost->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()) : NAME_None;
     // 必杀缓存的是按键；焚冲分离或切形之后，以真正起播时的武器选择分支。
-    if (CurrentAction.IsNone() || (Command != ECombatCommand::Ultimate && CurrentAction != ActionId))
+    // Re-evaluate expiring orb and dodge continuations at cast time. Never spend
+    // the resource for an old form or for a branch that has expired.
+    const bool bRequery = Command == ECombatCommand::Ultimate || Command == ECombatCommand::RedOrb ||
+        Command == ECombatCommand::BlueOrb || (ActiveCommand == ECombatCommand::Dodge &&
+        Command == ECombatCommand::BasicAttack && Phase == ECombatInputPhase::Pressed);
+    if (CurrentAction.IsNone() || (!bRequery && CurrentAction != ActionId))
     {
         return false;
     }

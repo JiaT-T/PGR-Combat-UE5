@@ -3,6 +3,7 @@ import { ENanamiWeaponForm } from "ue";
 export interface NanamiForm {
     // 读取已生效的剑盾或盾斧形态。
     GetWeaponForm(): ENanamiWeaponForm;
+    GetAxeDodgeFollowUp(): string;
     // 查询当前形态是否允许发动红球和蓝球。
     CanUseRedBlueOrbs(): boolean;
     // 查询点黄切盾斧所需的星芒条件是否成立。

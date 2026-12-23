@@ -23,6 +23,10 @@ function resolveNanamiAction(combat: CombatComponent, command: string, phase: st
             return form ? resolveYellowOrb(form, phase) : "";
         }
         const shieldAxe = form?.GetWeaponForm() === ENanamiWeaponForm.ShieldAxe;
+        if (phase === "Pressed" && shieldAxe && form) {
+            const resume = form.GetAxeDodgeFollowUp();
+            if (resume && resume.toLowerCase() !== "none") return resume;
+        }
         return resolveBasicAttack(phase, combat.GetActiveActionId(), shieldAxe, combat.HasBasicFollowUp(),
             phase === "Pressed" && combat.CanRestartBasicAttack());
     }

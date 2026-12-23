@@ -59,6 +59,7 @@ bool UCombatMontageAbility::ResolveTasks(FCombatMontageTasks& OutTasks) const
     const UCombatYellowTapWindowTask* YellowTap = nullptr;
     const UCombatUltimateWindowTask* Ultimate = nullptr;
     const UCombatDodgeWindowTask* Dodge = nullptr;
+    float EntryOffset = 0.f;
     FCombatMontageTasks Resolved;
     Resolved.bRequireFullPlayback = bRequireFullPlayback;
     for (const UCombatAbilityTask* Task : Tasks)
@@ -70,6 +71,7 @@ bool UCombatMontageAbility::ResolveTasks(FCombatMontageTasks& OutTasks) const
                 return false;
             }
             Resolved.Montage = Play->Montage;
+            EntryOffset = Play->EntryOffsetSeconds;
             Resolved.PlayRate = Play->PlayRate;
             Resolved.Section = Play->Section;
             Resolved.ExitSection = Play->ExitSection;
@@ -151,6 +153,11 @@ bool UCombatMontageAbility::ResolveTasks(FCombatMontageTasks& OutTasks) const
         }
         Resolved.Montage->GetSectionStartAndEndTime(Index, Resolved.StartPosition, EndPosition);
     }
+    if (!FMath::IsFinite(EntryOffset) || EntryOffset < 0.f || Resolved.StartPosition + EntryOffset >= EndPosition)
+    {
+        return false;
+    }
+    Resolved.StartPosition += EntryOffset;
     if (!Resolved.ExitSection.IsNone() && Resolved.Montage->GetSectionIndex(Resolved.ExitSection) == INDEX_NONE)
     {
         return false;

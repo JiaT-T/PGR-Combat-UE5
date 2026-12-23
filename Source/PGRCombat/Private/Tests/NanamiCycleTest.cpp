@@ -626,6 +626,10 @@ namespace NanamiCycle
             Do([this]() {
                 Check(!Orbs->TryGuardContact(nullptr) && !Orbs->TryGuardContact(Pawn) && Balls().Stars == 0, TEXT("No invented guard"));
                 AActor* Source = World->SpawnActor<AActor>();
+                const int64 Opener = Id();
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Source, nullptr);
+                Check(Action() == TEXT("Attack40") && Id() != Opener &&
+                    FMath::IsNearlyEqual(Motion->GetActionMontagePosition(), .25f), TEXT("130824 enters at frame 5"));
                 UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Source, nullptr);
                 Check(Combat->GetCurrentLife() == Combat->GetMaxLife() && Balls().Stars == 1 && !Orbs->TryGuardContact(Source), TEXT("External guard once"));
                 Source->Destroy();
@@ -642,7 +646,7 @@ namespace NanamiCycle
             Idle();
             Delay(.35);
             Tap(EKeys::Two, TEXT("Attack21"));
-            Do([this]() { Check(Orbs->TryGuardContact(Pawn, 13082404) && Balls().Stars == 2, TEXT("Identified mark shockwave grants two")); });
+            Do([this]() { Check(Orbs->TryGuardContact(Pawn, 13082404) && Action() == TEXT("Attack40") && Balls().Stars == 2, TEXT("Identified mark shockwave grants two")); });
             Tap(EKeys::Two, TEXT("Attack22"));
             Do([this]() { Check(Balls().Stars == 1 && !Balls().BlueStock && Balls().bBlueFollowUp && Balls().bRedFollowUp,
                 TEXT("One crystal per ping and empty blue")); });
@@ -652,6 +656,37 @@ namespace NanamiCycle
             Tap(EKeys::Two, TEXT("Attack21"));
             Delay(.62);
             Do([this]() { Check(!Orbs->TryGuardContact(Pawn, 13082404) && !Balls().Stars, TEXT("Late guard denied")); });
+        }
+        void GuardBranch()
+        {
+            // Actual blue opener places a mark. The incoming hit consumes that mark instead of
+            // creating a second pulse, and the opener's scheduled callbacks cannot start a new attack.
+            Do([this]() { Check(Target() != nullptr, TEXT("Training opponent present")); });
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Steps.Add([this]() { return Target()->HasActiveMark(); });
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Target(), nullptr);
+                Check(Action() == TEXT("Attack40") && Balls().Stars == 1, TEXT("Blue guard at a marked attacker"));
+            });
+            Delay(.46);
+            Do([this]() {
+                Check(Target()->GetHitCount() == 2 && !Target()->HasActiveMark() && SP() == 0,
+                    TEXT("Only the original blue and forced mark landed"));
+            });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Idle();
+            Tap(EKeys::One, TEXT("Attack11"));
+            Do([this]() {
+                PreCastStock = Target()->GetHitCount();
+                Check(Orbs->TryGuardContact(Pawn, 13082404) && Action() == TEXT("Attack40") && Balls().Stars == 2,
+                    TEXT("13082404 response caps crystals"));
+            });
+            Delay(.28);
+            Do([this]() {
+                Check(Target()->GetHitCount() == PreCastStock && Action() == TEXT("Attack40"),
+                    TEXT("Shockwave does not reflect or retain the opener"));
+                Check(Combat->TryCancelForMovement() && !Id(), TEXT("Movement takes over guard recovery"));
+            });
         }
         void Expiry()
         {
@@ -685,6 +720,200 @@ namespace NanamiCycle
             Release(EKeys::Three);
             Idle();
         }
+        // These scenarios use the live montage cursor instead of elapsed wall time:
+        // the same check must hold across render rates and hit stop.
+        void AtCursor(FName Current, float Time, TFunction<void()> Function)
+        {
+            Steps.Add([this, Current, Time, Fn = MoveTemp(Function)]() {
+                if (Motion->GetActionMontagePosition() + UE_KINDA_SMALL_NUMBER < Time) return false;
+                Check(Action() == Current, TEXT("Expected source before cancellation"));
+                Fn();
+                return true;
+            });
+        }
+
+        void ChainBoundaries()
+        {
+            using W = ECombatChainWindow;
+            Tap(EKeys::J, TEXT("Attack01"));
+            AtCursor(TEXT("Attack01"), .14f, [this]() {
+                Check(Motion->GetBasicFollowUpWindow() == W::Buffer && !Combat->TryCancelForMovement(),
+                    TEXT("First light accepts early input without movement"));
+                Check(Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered,
+                    TEXT("One early press is enough"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack02"); });
+            AtCursor(TEXT("Attack02"), .11f, [this]() {
+                Check(Motion->GetBasicFollowUpWindow() == W::Closed, TEXT("Outside 0.3 s buffer"));
+            });
+            AtCursor(TEXT("Attack02"), .34f, [this]() {
+                Check(Motion->GetBasicFollowUpWindow() == W::Buffer, TEXT("Inside second buffer"));
+            });
+            AtCursor(TEXT("Attack02"), .5f, [this]() {
+                Check(Motion->GetBasicFollowUpWindow() == W::Chain && Motion->IsMoveCancelWindowOpen(),
+                    TEXT("Second chain and move open at 0.50"));
+            });
+            AtCursor(TEXT("Attack02"), .8f, [this]() {
+                Check(Combat->CanRestartBasicAttack(), TEXT("At 0.80 continuation expires"));
+            });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Do([this]() { Check(Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed)
+                == ECombatInputResult::Started, TEXT("Dodge can interrupt an opening light")); });
+            AtCursor(TEXT("DodgeBack"), .3f, [this]() {
+                Check(Motion->GetBasicFollowUpWindow() == W::Buffer && !Combat->TryCancelForMovement(),
+                    TEXT("Sword dodge buffers before recovery"));
+            });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Tap(EKeys::J, TEXT("Attack02"));
+            Tap(EKeys::J, TEXT("Attack03"));
+            Tap(EKeys::J, TEXT("Attack04"));
+            AtCursor(TEXT("Attack04"), 1.40f, [this]() {
+                Check(!Combat->TryCancelForMovement(), TEXT("Fourth protected until cast ends"));
+            });
+            AtCursor(TEXT("Attack04"), 1.5f, [this]() {
+                Check(Combat->TryCancelForMovement() && !Id(), TEXT("Fourth move at 1.5"));
+            });
+        }
+
+        void AxeDodgeResume()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            EnterAxe(15);
+            Tap(EKeys::J, TEXT("Attack61"));
+            AtCursor(TEXT("Attack61"), .12f, [this]() {
+                Check(Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed) == ECombatInputResult::Started &&
+                    Form->GetAxeDodgeFollowUp() == TEXT("Attack61") && Star() == 100, TEXT("Before 190856 repeat first"));
+            });
+            Tap(EKeys::J, TEXT("Attack61"));
+            AtCursor(TEXT("Attack61"), .36f, [this]() {
+                Check(Star() == 90 && Charge() == 30 && SP() == 19, TEXT("Only completed first paid"));
+                Check(Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed) == ECombatInputResult::Started &&
+                    Form->GetAxeDodgeFollowUp() == TEXT("Attack62"), TEXT("After 190856 retain second"));
+            });
+            Tap(EKeys::J, TEXT("Attack62"));
+            AtCursor(TEXT("Attack62"), .95f, [this]() {
+                Check(Star() == 65 && Charge() == 105 && SP() == 27, TEXT("Second paid once"));
+                Check(Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed) == ECombatInputResult::Started &&
+                    Form->GetAxeDodgeFollowUp() == TEXT("Attack63"), TEXT("Second to third stored"));
+            });
+            Delay(2.1);
+            Do([this]() { Check(Form->GetAxeDodgeFollowUp().IsNone(), TEXT("190853 expires")); });
+            Tap(EKeys::J, TEXT("Attack61"));
+        }
+
+        void OrbWindows()
+        {
+            using W = ECombatChainWindow;
+            Tap(EKeys::One, TEXT("Attack11"));
+            AtCursor(TEXT("Attack11"), .22f, [this]() {
+                Check(Motion->GetChainWindow() == W::Closed &&
+                    Combat->SubmitInput(ECombatCommand::BlueOrb, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected,
+                    TEXT("Too early to alternate colors"));
+            });
+            AtCursor(TEXT("Attack11"), .36f, [this]() {
+                Check(Motion->GetChainWindow() == W::Buffer &&
+                    Combat->SubmitInput(ECombatCommand::BlueOrb, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered,
+                    TEXT("Blue retained once within 0.2"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack21"); });
+            AtCursor(TEXT("Attack21"), .36f, [this]() {
+                Check(Combat->SubmitInput(ECombatCommand::BlueOrb, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered &&
+                    Balls().BlueStock == 3 && Star() == 0, TEXT("Pending follow-up does not pay"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack22"); });
+            Do([this]() { Check(Balls().BlueStock == 0 && Star() == 50 && SP() == 12, TEXT("Only committed blue spent")); });
+            Tap(EKeys::One, TEXT("Attack12"));
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            AtCursor(TEXT("YellowSwordToAxe"), .91f, [this]() {
+                Check(Motion->GetChainWindow(true) == W::Closed && !Combat->TryCancelForMovement(), TEXT("No early switch back"));
+            });
+            AtCursor(TEXT("YellowSwordToAxe"), 1.04f, [this]() {
+                Check(Combat->SubmitInput(ECombatCommand::YellowOrb, ECombatInputPhase::Released) == ECombatInputResult::Buffered,
+                    TEXT("Switch back buffered"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("YellowAxeToSword"); });
+            AtCursor(TEXT("YellowAxeToSword"), .60f, [this]() {
+                Combat->SetUltimateSP(80);
+                Check(Combat->SubmitInput(ECombatCommand::Ultimate, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered &&
+                    Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Pressed) == ECombatInputResult::Rejected &&
+                    !Combat->TryCancelForMovement() && SP() == 80, TEXT("Ultimate wins without early debit"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack51"); });
+            AtCursor(TEXT("Attack51"), 6.4f, [this]() {
+                Check(!SP() && !Combat->TryCancelForMovement() &&
+                    Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered,
+                    TEXT("Ultimate still protected before 6.6"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack01"); });
+        }
+
+        void HeavyRelease()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            EnterAxe(15);
+            Tap(EKeys::J, TEXT("Attack61"));
+            Tap(EKeys::J, TEXT("Attack62"));
+            Tap(EKeys::J, TEXT("Attack63"));
+            Do([this]() { Key(EKeys::J, true); });
+            AtCursor(TEXT("Attack63"), .58f, [this]() { Key(EKeys::J, false); });
+            AtCursor(TEXT("Attack63"), 1.2f, [this]() {
+                Check(Star() == 35 && Charge() == 195 && SP() == 37 && Combat->TryCancelForMovement(),
+                    TEXT("Released before frame 22, no late smash or ghost tap"));
+            });
+        }
+
+        void HeavyGate()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            EnterAxe(15);
+            Tap(EKeys::J, TEXT("Attack61"));
+            Tap(EKeys::J, TEXT("Attack62"));
+            Tap(EKeys::J, TEXT("Attack63"));
+            Do([this]() { Check(Star() == 65 && Charge() == 105, TEXT("Two reserved attacks paid")); Key(EKeys::J, true); });
+            AtCursor(TEXT("Attack63"), 1.03f, [this]() {
+                Check(Star() == 35 && Charge() == 195 && !Combat->TryCancelForMovement(),
+                    TEXT("Third strike retained until heavy gate at frame 22"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("Attack42"); });
+            Release(EKeys::J);
+            AtCursor(TEXT("Attack42"), 1.4f, [this]() {
+                Check(!Motion->IsMoveCancelWindowOpen() && Motion->GetDodgeWindow() == ECombatChainWindow::Closed,
+                    TEXT("Heavy still committed during ground impact"));
+            });
+            AtCursor(TEXT("Attack42"), 1.7f, [this]() {
+                Check(Motion->IsMoveCancelWindowOpen() && Motion->GetDodgeWindow() == ECombatChainWindow::Chain,
+                    TEXT("Heavy recovery at frame 34"));
+            });
+            Tap(EKeys::J, TEXT("Attack61"));
+        }
+
+        void ExitWindows()
+        {
+            for (const bool First : {true, false})
+            {
+                Do([this]() { Form->AddStarlight(100.f); });
+                Hold(EKeys::Three, TEXT("YellowHold"));
+                if (!First) Steps.Add([this]() { return Form->GetHoldUnits() == 12; });
+                Release(EKeys::Three);
+                Steps.Add([this]() { return Motion->GetCurrentActionSection() == TEXT("Attack48"); });
+                Do([this, First]() {
+                    Check(Form->IsFirstSeparation() == First && !Axe() && (First ? Form->GetHoldUnits() == 0 : Form->GetHoldUnits() == 12),
+                        TEXT("Correct exit without extra fuel ticks"));
+                });
+                Steps.Add([this, First]() {
+                    float Start, End;
+                    if (!Motion->GetActionSectionRange(TEXT("Attack48"), Start, End)) return false;
+                    if (Motion->GetActionMontagePosition() < Start + .55f) return false;
+                    Check(Motion->IsMoveCancelWindowOpen() == First &&
+                        Motion->GetUltimateWindow() == (First ? ECombatChainWindow::Chain : ECombatChainWindow::Buffer),
+                        TEXT("Short and long separation gates differ"));
+                    return true;
+                });
+                Tap(EKeys::J, TEXT("Attack01"));
+                Idle();
+            }
+        }
+
         void NoBonusOnCancel()
         {
             EnterAxe(15);
@@ -742,8 +971,15 @@ NANAMI_CYCLE_CASE(Dodge)
 NANAMI_CYCLE_CASE(Hit)
 NANAMI_CYCLE_CASE(Shield)
 NANAMI_CYCLE_CASE(Guard)
+NANAMI_CYCLE_CASE(GuardBranch)
 NANAMI_CYCLE_CASE(Expiry)
 NANAMI_CYCLE_CASE(HoldCap)
+NANAMI_CYCLE_CASE(ChainBoundaries)
+NANAMI_CYCLE_CASE(AxeDodgeResume)
+NANAMI_CYCLE_CASE(HeavyGate)
+NANAMI_CYCLE_CASE(OrbWindows)
+NANAMI_CYCLE_CASE(HeavyRelease)
+NANAMI_CYCLE_CASE(ExitWindows)
 NANAMI_CYCLE_CASE(NoBonusOnCancel)
 #undef NANAMI_CYCLE_CASE
 #endif

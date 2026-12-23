@@ -135,8 +135,15 @@ bool UNanamiDefenseComponent::AvoidContact(const AActor* Source)
     return true;
 }
 
-void UNanamiDefenseComponent::Guarded(bool bShockwave, int32 Added)
+void UNanamiDefenseComponent::Guarded(AActor* Source, bool bShockwave, int32 Added)
 {
+    // 64256–64261: only an unmarked external attacker creates the 4 m pulse.
+    // Defer a marked enemy's detonation to its tick, outside its damage callback.
+    AActor* Receiver = Source->IsA<AGardenerOpponent>() ? Source->GetOwner() : Source;
+    auto* Target = Cast<ANanamiTrainingTarget>(Receiver);
+    const bool bMark = !bShockwave && Target && Target->HasActiveMark();
+    if (bMark) Target->QueueGuardDetonation();
+    GuardPulseInstance = bShockwave || bMark ? 0 : Combat->GetActiveInstanceId();
     if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>())
         Fx->PlayGuard(FTransform(Player->GetActorQuat(), Player->GetCharacterMovement()->GetActorFeetLocation()));
     UE_LOG(LogTemp, Display, TEXT("DEFENSE guard id=%lld source=%d added=%d crystals=%d"),

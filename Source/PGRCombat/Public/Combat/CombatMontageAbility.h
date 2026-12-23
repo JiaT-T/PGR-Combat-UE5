@@ -26,6 +26,10 @@ public:
     UPROPERTY(EditAnywhere, Category = "Task")
     FName Section = NAME_None;
 
+    // 原包 DoCastSkillEx 可从指定逻辑帧入场。窗口仍使用完整 Montage 的绝对时间。
+    UPROPERTY(EditAnywhere, Category = "Task", meta = (ClampMin = "0", Units = "s"))
+    float EntryOffsetSeconds = 0.f;
+
     // 可主动提前结束攻击的 Montage 在这里指定收势段。
     UPROPERTY(EditAnywhere, Category = "Task")
     FName ExitSection = NAME_None;

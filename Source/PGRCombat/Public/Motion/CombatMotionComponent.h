@@ -57,7 +57,8 @@ public:
     // 只认本实例的续段截止点。窗前、未配置、播放已失效时均不算收势。
     bool IsPastBasicFollowUpWindow() const
     {
-        return HasBasicFollowUp() && GetActionMontagePosition() > BasicFollowUpChain.EndSeconds;
+        // 129130 is a negative CheckPassFrame. At exactly +0.30 the old chain has expired.
+        return HasBasicFollowUp() && GetActionMontagePosition() + UE_KINDA_SMALL_NUMBER >= BasicFollowUpChain.EndSeconds;
     }
     // 判断已缓存的普攻是否到达可混入下一招的起点。
     bool HasReachedBasicFollowUpWindow() const;
@@ -87,6 +88,8 @@ public:
     bool AdvanceWithinActionSection(FName Section, float Seconds);
     // 取得本次播放配置指定的收势段。
     FName GetExitSection() const { return ExitSection; }
+    // Only the running instance changes when two exits share a montage section.
+    void SetExitWindows(float RecoverySeconds, float UltimateSeconds);
     // 检查活动实例是否仍处于指定段之前。
     bool IsBeforeActionSection(FName Section) const;
     // 仅向前跳到指定段，重复请求不会重播已经开始的段。
@@ -103,7 +106,6 @@ private:
     // 只有第一闪处于快速衔接区间时，再次起闪才属于同一组的第二闪。
     bool CanChainSecondDodge() const;
     // 成组闪避的精确帧边界允许微小浮点误差，避免多等一帧。
-    float GetDodgeWindowTolerance() const { return DodgePairRestartPosition > 0.f ? UE_KINDA_SMALL_NUMBER : 0.f; }
     // 只有短黄输入且本招配置了专用窗时，才覆盖通用技能球窗口。
     bool UsesYellowTapWindow(bool bYellowTap) const { return bYellowTap && YellowTapChain.StartSeconds < YellowTapChain.EndSeconds; }
     TWeakObjectPtr<UAnimInstance> PlayingAnimInstance;

@@ -266,7 +266,9 @@ void ANanamiTrainingTarget::AdvanceStrikes()
     {
         Instance = Active;
         Section = Current;
-        const int32 Skill = NanamiStrike::ResolveSkill(Current, Orbs->GetCommittedPings(Active), Form->GetUltimateSkillId());
+        int32 Skill = NanamiStrike::ResolveSkill(Current, Orbs->GetCommittedPings(Active), Form->GetUltimateSkillId());
+        if (Current == TEXT("Attack40") && Defense.IsValid() && Defense->EmitsGuardPulse(Active)) Skill = 130824;
+        if (Current == TEXT("Attack48") && Form->IsFirstSeparation()) Skill = 130828;
         const FTransform Pose = GroundPose(*Attacker.Get());
         Track.Begin(Skill, Pose);
         if (Gardener) Gardener->BeginGather(Skill, Pose);
@@ -274,6 +276,8 @@ void ANanamiTrainingTarget::AdvanceStrikes()
         if (HP && MarkMagic && (Skill == 130810 || Skill == 130811) &&
             FVector::DistSquared2D(GetActorLocation(), Pose.TransformPosition({200.,0.,0.})) <= FMath::Square(1000.f + Radius))
             DetonateMark();
+        // The mark's 13082404 can replace this opener synchronously.
+        if (Active != Combat->GetActiveInstanceId()) return;
         if (Active) UE_LOG(LogTemp, Verbose, TEXT("STRIKE begin id=%lld action=%s section=%s skill=%d"),
             Active, *Action.ToString(), *Current.ToString(), Skill);
     }

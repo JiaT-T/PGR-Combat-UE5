@@ -39,14 +39,15 @@ namespace NanamiProtection
             if (bOK) Test.AddInfo(Detail);
             else { Test.AddError(Detail); bFailed = true; }
         }
-        void Hit(float Incoming, float ExpectedLoss, bool bStagger = false)
+        void Hit(float Incoming, float ExpectedLoss, bool bStagger = false, FName Response = NAME_None)
         {
             const float Before = Combat->GetCurrentLife() + Form->GetFormShield();
             const int64 Instance = Combat->GetActiveInstanceId();
             UGameplayStatics::ApplyDamage(Player, Incoming, nullptr, PC, nullptr);
             const float Lost = Before - Combat->GetCurrentLife() - Form->GetFormShield();
             Check(FMath::IsNearlyEqual(Lost, ExpectedLoss, .02f) && Combat->IsReacting() == bStagger &&
-                (bStagger || Instance == Combat->GetActiveInstanceId()),
+                (Response.IsNone() ? (bStagger || Instance == Combat->GetActiveInstanceId()) :
+                    (Combat->GetActiveInstanceId() > Instance && Combat->GetActiveActionId() == Response)),
                 *FString::Printf(TEXT("incoming=%.0f lost=%.2f expected=%.2f"), Incoming, Lost, ExpectedLoss));
         }
         bool Tick()
@@ -65,6 +66,7 @@ namespace NanamiProtection
                     break;
                 case 1:
                     if (Action != TEXT("Attack11")) return false;
+                    Hit(100.f, 0.f, false, TEXT("Attack40"));
                     Hit(100.f, 0.f);
                     Check(Orbs->GetOrbState().Stars == 1, TEXT("Guard crystal"));
                     break;
@@ -175,6 +177,11 @@ bool FNanamiProtectionTest::RunTest(const FString&)
             Resolve(Window.Key, (Window.Value - 1) / 20.f, true).Reduction == 60 &&
             !Resolve(Window.Key, Window.Value / 20.f, true).bArmored && !Resolve(Window.Key, .1f, false).bArmored);
     }
+    TestTrue(TEXT("Guard state 26 from entry to clear"),
+        !Resolve(TEXT("Attack40"), .2f, false).bInvincible &&
+        Resolve(TEXT("Attack40"), .25f, false).bInvincible &&
+        Resolve(TEXT("Attack40"), .60f, false).bInvincible &&
+        !Resolve(TEXT("Attack40"), .65f, false).bInvincible);
     TestTrue(TEXT("Heavy remove frame excluded"), Resolve(TEXT("Attack42"), 2.95f, false).bInvincible &&
         !Resolve(TEXT("Attack42"), 3.f, false).bInvincible);
     auto Runner = MakeShared<FProbe>(*this);

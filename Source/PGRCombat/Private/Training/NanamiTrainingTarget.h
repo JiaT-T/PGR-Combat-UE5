@@ -48,6 +48,8 @@ public:
     FVector HitCase() const;
     void SetSparring(bool bEnabled);
     void QueuePulse();
+    bool HasActiveMark() const { return HP > 0 && MarkMagic != 0; }
+    void QueueGuardDetonation() { DetonateAt = 0.; }
     AGardenerOpponent* GetGardener() const { return Gardener; }
     bool IsDefeated() const { return HP <= 0; }
     void KickCamera(const NanamiStrike::FWindow& W) { if (Camera.IsValid()) Camera->Kick(W); }

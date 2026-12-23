@@ -10,7 +10,7 @@ namespace
 {
     // 按当前播放位置区分提前按下和即按即切，关窗后的新按键直接忽略。
     ECombatChainWindow ReadChainWindow(const FAnimMontageInstance* Instance,
-        const FCombatAbilityWindow& Buffer, const FCombatAbilityWindow& Chain, float StartTolerance = 0.f)
+        const FCombatAbilityWindow& Buffer, const FCombatAbilityWindow& Chain, float StartTolerance = UE_KINDA_SMALL_NUMBER)
     {
         if (!Instance)
         {
@@ -149,19 +149,20 @@ ECombatChainWindow UCombatMotionComponent::GetChainWindow(bool bYellowTap) const
 bool UCombatMotionComponent::IsMoveCancelWindowOpen() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance(true);
-    return Instance && MoveCancelWindow.Contains(Instance->GetPosition());
+    return Instance && MoveCancelWindow.Contains(Instance->GetPosition(), UE_KINDA_SMALL_NUMBER);
 }
 
 // 允许普攻专用窗口延伸至本次 Montage 的自然淡出。
 ECombatChainWindow UCombatMotionComponent::GetBasicFollowUpWindow() const
 {
+    if (IsPastBasicFollowUpWindow()) return ECombatChainWindow::Closed;
     return ReadChainWindow(GetPlayingInstance(true), BasicFollowUpBuffer, BasicFollowUpChain);
 }
 
 // 新闪避使用来源 Ability 的窗口，按停止的旧实例不能重获资格。
 ECombatChainWindow UCombatMotionComponent::GetDodgeWindow() const
 {
-    return ReadChainWindow(GetPlayingInstance(true), DodgeBuffer, DodgeChain, GetDodgeWindowTolerance());
+    return ReadChainWindow(GetPlayingInstance(true), DodgeBuffer, DodgeChain);
 }
 
 // 判定上一闪是否仍允许组内快接，跨过重开点的独立按键会开启新的一组。
@@ -173,7 +174,8 @@ bool UCombatMotionComponent::CanChainSecondDodge() const
     }
     const FAnimMontageInstance* Instance = GetPlayingInstance(true);
     return Instance && DodgeChain.Contains(Instance->GetPosition(), UE_KINDA_SMALL_NUMBER)
-        && Instance->GetPosition() < DodgePairRestartPosition - UE_KINDA_SMALL_NUMBER;
+        // 206012 resets the pair after 0.8 s. 206033 only locks a completed pair for 1 s.
+        && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER < FMath::Min(.8f, DodgePairRestartPosition);
 }
 
 // 允许已缓存的闪避在动画实际经过开窗点时起播。
@@ -181,7 +183,7 @@ bool UCombatMotionComponent::HasReachedDodgeWindow() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance(true);
     return Instance && DodgeChain.StartSeconds < DodgeChain.EndSeconds
-        && Instance->GetPosition() + GetDodgeWindowTolerance() >= DodgeChain.StartSeconds;
+        && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER >= DodgeChain.StartSeconds;
 }
 
 // 按本次 Montage 的实际游标判断必杀窗口，也支持跳入焚冲收势段。
@@ -194,14 +196,14 @@ ECombatChainWindow UCombatMotionComponent::GetUltimateWindow() const
 bool UCombatMotionComponent::HasReachedUltimateWindow() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance(true);
-    return HasUltimateWindow() && Instance && Instance->GetPosition() >= UltimateChain.StartSeconds;
+    return HasUltimateWindow() && Instance && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER >= UltimateChain.StartSeconds;
 }
 
 // 已接受的普攻输入在跨帧经过切招点时仍然有效。
 bool UCombatMotionComponent::HasReachedBasicFollowUpWindow() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance(true);
-    return HasBasicFollowUp() && Instance && Instance->GetPosition() >= BasicFollowUpChain.StartSeconds;
+    return HasBasicFollowUp() && Instance && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER >= BasicFollowUpChain.StartSeconds;
 }
 
 // 缓存只会在切招起点之前建立，跨帧跳过窄窗口时仍能消费已按下的输入。
@@ -210,14 +212,14 @@ bool UCombatMotionComponent::HasReachedChainWindow(bool bYellowTap) const
     const bool bUseTapWindow = UsesYellowTapWindow(bYellowTap);
     const FAnimMontageInstance* Instance = GetPlayingInstance(bUseTapWindow || bAllowChainDuringNaturalBlendOut);
     const FCombatAbilityWindow& Chain = bUseTapWindow ? YellowTapChain : ChainWindow;
-    return Instance && Instance->GetPosition() >= Chain.StartSeconds;
+    return Instance && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER >= Chain.StartSeconds;
 }
 
 // 仅当本段还会经过衔接窗口时提前排入下一招。
 bool UCombatMotionComponent::IsBeforeChainWindow() const
 {
     const FAnimMontageInstance* Instance = GetPlayingInstance(bAllowChainDuringNaturalBlendOut);
-    return Instance && ChainWindow.StartSeconds < ChainWindow.EndSeconds && Instance->GetPosition() < ChainWindow.StartSeconds;
+    return Instance && ChainWindow.StartSeconds < ChainWindow.EndSeconds && Instance->GetPosition() + UE_KINDA_SMALL_NUMBER < ChainWindow.StartSeconds;
 }
 
 // 按已记录的实例编号定位动画，拒绝访问已结束的实例。
@@ -267,6 +269,23 @@ bool UCombatMotionComponent::IsBeforeActionSection(FName Section) const
     const UAnimMontage* Montage = Instance ? Instance->Montage.Get() : nullptr;
     const int32 Index = Montage ? Montage->GetSectionIndex(Section) : INDEX_NONE;
     return Index != INDEX_NONE && Instance->GetPosition() < Montage->GetAnimCompositeSection(Index).GetTime();
+}
+
+void UCombatMotionComponent::SetExitWindows(float RecoverySeconds, float UltimateSeconds)
+{
+    float Start, End;
+    if (ExitSection.IsNone() || GetCurrentActionSection() != ExitSection ||
+        !GetActionSectionRange(ExitSection, Start, End) || RecoverySeconds <= 0.f ||
+        UltimateSeconds <= 0.f || Start + FMath::Max(RecoverySeconds, UltimateSeconds) >= End) return;
+
+    // 68306 / 46590: basic input survives 0.3 s, orb, dodge and ultimate 0.2 s.
+    const float Gate = Start + RecoverySeconds;
+    ChainWindow = MoveCancelWindow = DodgeChain = BasicFollowUpChain = {Gate, End};
+    InputBuffer = DodgeBuffer = {FMath::Max(Start, Gate - .2f), Gate};
+    BasicFollowUpBuffer = {FMath::Max(Start, Gate - .3f), Gate};
+    UltimateChain = {Start + UltimateSeconds, End};
+    UltimateBuffer = {FMath::Max(Start, UltimateChain.StartSeconds - .2f), UltimateChain.StartSeconds};
+    bAllowChainDuringNaturalBlendOut = true;
 }
 
 // 中途松手时直接移动本实例的播放游标，保留原有结束回调。

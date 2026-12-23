@@ -11,7 +11,8 @@ enum class ECombatCommand : uint8
     BlueOrb,
     YellowOrb,
     Ultimate,
-    Dodge
+    Dodge,
+    Guard
 };
 
 UENUM(BlueprintType)
