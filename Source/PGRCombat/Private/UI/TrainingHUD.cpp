@@ -5,6 +5,7 @@
 #include "Animation/AnimMontage.h"
 #include "CanvasItem.h"
 #include "Combat/CombatComponent.h"
+#include "Combat/NanamiFormComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Canvas.h"
 #include "Engine/PostProcessVolume.h"
@@ -27,6 +28,7 @@ void ATrainingHUD::BeginPlay()
     if (Player && Player->IsLocalPlayerController() && AbilityWidgetClass)
     {
         AbilityWidget = CreateWidget<UUserWidget>(Player, AbilityWidgetClass);
+        LoadCombatScreen();
         if (!FParse::Param(FCommandLine::Get(), TEXT("PGRDisableUltimateScreen")))
         {
             LoadUltimateScreenClips();
@@ -49,6 +51,7 @@ void ATrainingHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     ClearUltimateSpeedBackground();
     if (UltimateSpeedVolume) UltimateSpeedVolume->Destroy();
+    if (CombatScreenVolume) CombatScreenVolume->Destroy();
     if (OriginalRadialVolume) OriginalRadialVolume->Destroy();
     RestoreOriginalUltimateOutline();
     if (UltimateColorVolume) UltimateColorVolume->Destroy();
@@ -295,12 +298,16 @@ void ATrainingHUD::ClearUltimateScreenState()
 void ATrainingHUD::DrawHUD()
 {
     Super::DrawHUD();
-    if (!Canvas || FParse::Param(FCommandLine::Get(), TEXT("PGRDisableUltimateScreen"))) return;
+    if (!Canvas) return;
     APlayerController* Player = GetOwningPlayerController();
     ACharacter* Character = Player ? Cast<ACharacter>(Player->GetPawn()) : nullptr;
     const UCombatComponent* Combat = Character ? Character->FindComponentByClass<UCombatComponent>() : nullptr;
     const FName Action = Combat ? Combat->GetActiveActionId() : NAME_None;
-    if (!Combat || (Action != TEXT("Attack51") && Action != TEXT("Attack52")) || Combat->GetActiveInstanceId() == 0)
+    const bool bUltimate = Combat && Combat->GetActiveInstanceId() && (Action == TEXT("Attack51") || Action == TEXT("Attack52"));
+    const auto* Form = bUltimate ? Character->FindComponentByClass<UNanamiFormComponent>() : nullptr;
+    UpdateCombatScreen(Character, Combat, Form && Form->IsInUltimateCloseUp());
+    if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableUltimateScreen"))) return;
+    if (!bUltimate)
     {
         ClearUltimateScreenState();
         return;

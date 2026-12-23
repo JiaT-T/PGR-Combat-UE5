@@ -24,12 +24,17 @@ namespace NanamiStatusUI
         BlueBack, BlueFill, RedBack, RedFill, Armor, Thunder, Fire,
         Back1, Back2, LevelBack, Ring, Fill, Flame, Digit0, TextureCount = Digit0 + 10
     };
+    enum EAffixTexture
+    {
+        EndThunder, EndFire, EndPojia, EndPhysical, StartGeneral, Pojia, Physical, AffixTextureCount
+    };
     enum EPart
     {
         PlayerBack, PlayerFill, Emblem, ArmorBack, ArmorFill, ArmorIcon,
         ThunderBack, ThunderFill, ThunderIcon, FireBack, FireFill, FireIcon,
         BurnLoop, BurnBegin, GaugeBack, GaugeInner, GaugeRim, GaugeFill, GaugeIcon, GaugeRing,
-        GaugeLabelBack, GaugeLevel, Tens, Ones, PartCount
+        GaugeLabelBack, GaugeLevel, Tens, Ones,
+        ThunderFade, FireFade, SpecialBack, SpecialFill, SpecialIcon, SpecialBegin, SpecialFade, PartCount
     };
 
     static_assert(PartCount <= 32); // RefreshStatus visibility mask.
@@ -84,6 +89,20 @@ void UNanamiAbilityWidget::LoadStatusTextures()
         StatusTextures.Add(Asset.Object);
     }
 
+    static constexpr const TCHAR* Affixes[] = {
+        TEXT("FxUiFightIconDisappear11"), TEXT("FxUiFightIconDisappear09"),
+        TEXT("FxUiFightIconDisappear06"), TEXT("FxUiFightIconDisappear12"),
+        TEXT("FxUiFightGeneral"), TEXT("AffixIconJiankangPojiaWuli"), TEXT("AffixIconJiankangZhuangjiaWuli")
+    };
+    static_assert(UE_ARRAY_COUNT(Affixes) == NanamiStatusUI::AffixTextureCount);
+    for (const TCHAR* Name : Affixes)
+    {
+        const FString Path = FString::Printf(TEXT("/Game/Characters/Nanami/Startrail/UI/Feedback/T_%s"), Name);
+        if (!FPackageName::DoesPackageExist(Path)) { AffixTextures.Reset(); break; }
+        ConstructorHelpers::FObjectFinder<UTexture2D> Asset(*Path);
+        if (!Asset.Succeeded()) { AffixTextures.Reset(); break; }
+        AffixTextures.Add(Asset.Object);
+    }
     // The first sheet holds EffectBegin, followed by the complete EffectLoop
     // timeline. A missing optional sheet must not disable the rest of the HUD.
     for (int32 Index = 0; Index <= NanamiStatusUI::BurnPages; ++Index)
@@ -109,6 +128,14 @@ void UNanamiAbilityWidget::ConfigureStatus()
         UImage* Image;
         if (I == GaugeRing) Image = WidgetTree->ConstructWidget<UNanamiAccumulatorRing>();
         else if (I == BurnBegin || I == BurnLoop) Image = WidgetTree->ConstructWidget<UNanamiBurnEffect>();
+        else if (I == SpecialIcon)
+            Image = WidgetTree->ConstructWidget<UNanamiArmorIcon>(UNanamiArmorIcon::StaticClass(), TEXT("EnemySpecialAffix"));
+        else if (I == ThunderFade || I == FireFade || I == SpecialBegin || I == SpecialFade)
+        {
+            const TCHAR* Name = I == ThunderFade ? TEXT("EnemyThunderFade") : I == FireFade ? TEXT("EnemyFireFade") :
+                I == SpecialBegin ? TEXT("EnemySpecialBegin") : TEXT("EnemySpecialFade");
+            Image = WidgetTree->ConstructWidget<UNanamiBurnEffect>(UNanamiBurnEffect::StaticClass(), Name);
+        }
         else if (I == ArmorIcon) Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("EnemyArmorAffix"));
         else Image = WidgetTree->ConstructWidget<UImage>();
         Image->SetVisibility(ESlateVisibility::Collapsed);
@@ -151,6 +178,15 @@ void UNanamiAbilityWidget::RefreshStatus()
         if (!Image->IsVisible()) Image->SetVisibility(ESlateVisibility::HitTestInvisible);
     };
 
+    // NpcAffix.Effect and FadeEffect are 60 Hz, 6x10 captures of the supplied emitters.
+    // FightConfig.LastBuffTimeTips = 1. Age follows receiver time, including time lag and refresh.
+    auto Particle = [&](int32 Part, int32 Index, FVector2D At, double Age, double Scale)
+    {
+        if (Age < 0. || Age >= 1. || AffixTextures.Num() != AffixTextureCount) return;
+        Show(Part, AffixTextures[Index], At, FVector2D(100., 100.) * Scale);
+        CastChecked<UNanamiBurnEffect>(StatusImages[Part])->SelectTile(FMath::FloorToInt(Age * SamplesPerSecond), 6, 10);
+    };
+
     // These are different prefab containers. The player's existing emblem stays
     // under the vitals. Ordinary target affixes grow left from the right edge.
     auto Affix = [&](int32 Part, UTexture2D* Icon, FVector2D At, float Time)
@@ -179,7 +215,22 @@ void UNanamiAbilityWidget::RefreshStatus()
         for (const int32 Index : EnemyAffixes)
         {
             Affix(ArmorBack + 3 * Index, StatusTextures[Armor + Index], {X, 76.5}, Times[Index]);
+            if (Index == 1) Particle(ThunderFade, EndThunder, {X, 76.5}, 1. - State->ThunderLeft, .60);
+            if (Index == 2) Particle(FireFade, EndFire, {X, 76.5}, 1. - State->FireLeft, .60);
             X -= 33.;
+        }
+        const auto& SpecialAffix = State->Special;
+        if (SpecialAffix.IsActive() && AffixTextures.Num() == AffixTextureCount)
+        {
+            // PanelZhuangjiaDebuff/ImgZhuangjiaDebuff. The panel is independent of the normal row.
+            constexpr double K = 40.5 / 62.;
+            Show(SpecialBack, StatusTextures[RedBack], EnemyArmorCenter, FVector2D(57.,57.) * K);
+            Show(SpecialFill, StatusTextures[RedFill], EnemyArmorCenter, FVector2D(55.,55.) * K);
+            Vertical(*StatusImages[SpecialFill], float(SpecialAffix.Left / SpecialAffix.Duration));
+            Show(SpecialIcon, AffixTextures[SpecialAffix.bPojia ? Pojia : Physical], EnemyArmorCenter, FVector2D(61.1,61.1) * K);
+            if (SpecialAffix.bPojia)
+                Particle(SpecialBegin, StartGeneral, EnemyArmorCenter, SpecialAffix.Duration - SpecialAffix.Left, K);
+            Particle(SpecialFade, SpecialAffix.bPojia ? EndPojia : EndPhysical, EnemyArmorCenter, 1. - SpecialAffix.Left, K);
         }
     }
     if (HeatName)

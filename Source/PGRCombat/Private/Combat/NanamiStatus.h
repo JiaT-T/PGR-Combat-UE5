@@ -4,6 +4,7 @@
 
 namespace NanamiStrike
 {
+    bool IsFireDamage(int32 Magic);
     // Accumulator 100001. One receiver owns one gauge, including while burning.
     struct FAccumulator
     {
@@ -30,9 +31,22 @@ namespace NanamiStrike
         int32 Armor = 0;
     };
 
+    // HpTopNormalTemplate/PanelZhuangjiaDebuff is a single slot. FightConfig
+    // selects Buff.GroupIds (211|226|250), never NpcAffix.TranslateId.
+    struct FArmorAffix
+    {
+        int32 Buff = 0;
+        double Left = 0.;
+        double Duration = 0.;
+        bool bPojia = false;
+        bool Set(int32 BuffId, bool bApplied);
+        bool IsActive() const { return Left > 0.; }
+    };
+
     struct FReceiverStatus
     {
         FAccumulator Heat;
+        FArmorAffix Special;
         static constexpr float ResistDuration = 2.f;
         static constexpr float ArmorDuration = 5.f;
         double ThunderLeft = 0.;

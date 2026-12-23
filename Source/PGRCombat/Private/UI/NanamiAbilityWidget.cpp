@@ -29,6 +29,10 @@ UNanamiAbilityWidget::UNanamiAbilityWidget(const FObjectInitializer& ObjectIniti
 {
     LoadStatusTextures();
     LoadEnemyAssets();
+    LoadFeedbackAssets();
+    static ConstructorHelpers::FObjectFinder<UTexture2D> Transition(
+        TEXT("/Game/Characters/Nanami/Startrail/UI/Feedback/T_FightMonsterHp.T_FightMonsterHp"));
+    TransitionTexture = Transition.Object;
     if (FPackageName::DoesPackageExist(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51")))
     {
         static const ConstructorHelpers::FObjectFinder<UTexture2D> NormalIcon(TEXT("/Game/Characters/Nanami/Startrail/UI/Classic/Textures/T_Ultimate51.T_Ultimate51"));
@@ -92,7 +96,14 @@ namespace
         Image->SetRenderScale(FVector2D(Fraction, 1.f));
     }
 
-    const FLinearColor ShieldColor(.075f, .69f, .92f, 1.f);
+    // UiFightLeadHead/Root/Hp, authored UI colors are sRGB.
+    const FLinearColor ShieldColor = FLinearColor::FromSRGBColor(FColor(126, 225, 255));
+    constexpr double HpTransitionDuration = .8; // FightConfig
+    static float Lagged(double Now, double Start, float Old, float Current)
+    {
+        return Start < 0. ? Current : FMath::Lerp(Old, Current,
+            float(FMath::Clamp((Now - Start) / HpTransitionDuration, 0., 1.)));
+    }
 
 }
 
@@ -366,8 +377,7 @@ void UNanamiAbilityWidget::OnCombatActionChanged(FName ActionId, int64 InstanceI
     if (Event == ECombatActionEvent::Started && InstanceId != 0)
     {
         // Original recordings: HUD returns on the closing flash, before the montage recovery.
-        const float HideUntil = ActionId == TEXT("Attack51") ? 6.13f
-            : ActionId == TEXT("Attack52") ? 4.55f : 0.f;
+        const float HideUntil = UNanamiFormComponent::UltimateCloseUpEnd(ActionId);
         if (HideUntil > 0.f)
         {
             UltimateCinematicInstance = InstanceId;
@@ -417,6 +427,7 @@ void UNanamiAbilityWidget::NativeTick(const FGeometry& MyGeometry, float InDelta
     {
         if (DodgeCharge && UltimateSource.IsValid())
             DodgeCharge->SetRenderOpacity(UltimateSource->GetDodgeDisplayFraction());
+        RefreshDamageBars(World->GetTimeSeconds());
         RefreshNativeHudEffects(World->GetTimeSeconds());
         RefreshOverloadCountdown(World->GetTimeSeconds());
     }
@@ -608,11 +619,26 @@ void UNanamiAbilityWidget::ConfigureVitals()
     LayerSlot->SetLayout(HealthSlot->GetLayout());
     LayerSlot->SetZOrder(HealthSlot->GetZOrder() + 1);
 
+    // Both loss layers reference FightMonsterHp. Keep the original slots, UV cropping and edge AA.
+    auto AddLossLayer = [&](const TCHAR* Name, FColor Color)
+    {
+        auto* Bar = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), Name);
+        Bar->SetBrushFromTexture(TransitionTexture);
+        Bar->SetColorAndOpacity(FLinearColor::FromSRGBColor(Color));
+        Bar->SetVisibility(ESlateVisibility::Collapsed);
+        auto* Placement = Canvas->AddChildToCanvas(Bar);
+        Placement->SetLayout(HealthSlot->GetLayout());
+        Placement->SetZOrder(HealthSlot->GetZOrder());
+        return Bar;
+    };
+    HpLost = AddLossLayer(TEXT("HpLost"), FColor(255,69,69,144));
+    DynamicProtector = AddLossLayer(TEXT("DynamicProtector"), FColor(163,62,62,249));
+
     // 控件仍负责布局和显隐，仅由 PaintVitalBars 接管绘制，避免硬边贴图从平滑边缘下方露出。
     if (HealthBackground)
     {
         for (UImage* Bar : {VitalsLead.Get(), HealthBackground.Get(), EnergyBackground.Get(), HealthAmount.Get(),
-                           ShieldAmount.Get(), EnergyAmount.Get()})
+                           HpLost.Get(), DynamicProtector.Get(), ShieldAmount.Get(), EnergyAmount.Get()})
         {
             if (!Bar) continue;
             FSlateBrush Brush = Bar->GetBrush();
@@ -626,7 +652,11 @@ int32 UNanamiAbilityWidget::NativePaint(const FPaintArgs& Args, const FGeometry&
     FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style, bool bEnabled) const
 {
     int32 Top = Super::NativePaint(Args, Geometry, Cull, Draw, Layer, Style, bEnabled) + 1;
-    if (UltimateCinematicInstance == 0 && OrbSource.IsValid()) PaintVitalBars(Draw, Top, Style);
+    if (UltimateCinematicInstance == 0 && OrbSource.IsValid())
+    {
+        Top = PaintReadout(Geometry, Draw, Top, Style);
+        PaintVitalBars(Draw, Top, Style);
+    }
     return Top;
 }
 
@@ -657,6 +687,23 @@ void UNanamiAbilityWidget::RefreshVitals()
                 FText::AsNumber(FMath::CeilToInt(Life), &FNumberFormattingOptions::DefaultNoGrouping()),
                 FText::AsNumber(FMath::CeilToInt(MaxLife), &FNumberFormattingOptions::DefaultNoGrouping())));
         }
+        const double Now = GetWorld()->GetTimeSeconds();
+        if (bReset || Life > Vitals.Life)
+            Vitals.LifeLossAt = -1.;
+        else if (Life < Vitals.Life)
+        {
+            Vitals.PriorLife = Lagged(Now, Vitals.LifeLossAt, Vitals.PriorLife, Vitals.Life);
+            Vitals.LifeLossAt = Now;
+        }
+        // OnResourcesChanged precedes OnLifeChanged on overflow. A form change sets the
+        // new weapon before clearing the shield, so returning to sword cannot play a break.
+        if (bReset || !Form || Form->GetWeaponForm() != ENanamiWeaponForm::ShieldAxe || Shield > Vitals.Shield)
+            Vitals.AbsorbedAt = -1.;
+        else if (Shield < Vitals.Shield)
+        {
+            Vitals.PriorShield = Lagged(Now, Vitals.AbsorbedAt, Vitals.PriorShield, Vitals.Shield);
+            Vitals.AbsorbedAt = Now;
+        }
         Vitals.Life = Life;
         Vitals.MaxLife = MaxLife;
         Vitals.Shield = Shield;
@@ -666,12 +713,33 @@ void UNanamiAbilityWidget::RefreshVitals()
         ApplyResourceFill(HealthAmount, Life / Capacity, true);
         ShieldAmount->SetRenderTranslation(FVector2D(Width * Life / Capacity, 0.));
         ApplyResourceFill(ShieldAmount, Shield / Capacity, Shield > 0.f);
+        RefreshDamageBars(Now);
     }
     if (bReset || Vitals.Energy != Energy)
     {
         Vitals.Energy = Energy;
         ApplyResourceFill(EnergyAmount, Energy, true);
     }
+}
+
+void UNanamiAbilityWidget::RefreshDamageBars(double Now)
+{
+    if (!HpLost || !DynamicProtector || ActivePreview || UltimateCinematicInstance || Vitals.MaxLife <= 0.f) return;
+    const bool bLife = Vitals.LifeLossAt >= 0. && Now - Vitals.LifeLossAt < HpTransitionDuration;
+    const bool bShield = Vitals.AbsorbedAt >= 0. && Now - Vitals.AbsorbedAt < HpTransitionDuration;
+    if (!bLife && !bShield && !HpLost->IsVisible() && !DynamicProtector->IsVisible()) return;
+
+    // Recompute both ends with one capacity, including the interval where life + protector exceeds 100%.
+    const float Life = Lagged(Now, Vitals.LifeLossAt, Vitals.PriorLife, Vitals.Life);
+    const float Shield = Lagged(Now, Vitals.AbsorbedAt, Vitals.PriorShield, Vitals.Shield);
+    const float Capacity = FMath::Max(Vitals.MaxLife, Life + Shield);
+    ApplyResourceFill(HpLost, Life / Capacity, bLife);
+    if (bShield)
+    {
+        const float Width = CastChecked<UCanvasPanelSlot>(HealthAmount->Slot)->GetSize().X;
+        DynamicProtector->SetRenderTranslation(FVector2D(Width * Life / Capacity, 0.));
+    }
+    ApplyResourceFill(DynamicProtector, Shield / Capacity, bShield);
 }
 
 // 普通贴图旋转后，Slate 仍会硬裁切四个外沿。在矩形四周增加一圈过渡，
@@ -693,7 +761,7 @@ void UNanamiAbilityWidget::PaintVitalBars(FSlateWindowElementList& Draw, int32 L
     TArray<FSlateVertex> Vertices;
     Vertices.Reserve(8);
     for (const UImage* Image : {VitalsLead.Get(), HealthBackground.Get(), EnergyBackground.Get(),
-                                HealthAmount.Get(), ShieldAmount.Get(), EnergyAmount.Get()})
+                                HpLost.Get(), HealthAmount.Get(), DynamicProtector.Get(), ShieldAmount.Get(), EnergyAmount.Get()})
     {
         if (!Image || !Image->IsVisible() || !Image->GetBrush().GetResourceObject()) continue;
         const FGeometry& G = Image->GetPaintSpaceGeometry();
@@ -701,7 +769,7 @@ void UNanamiAbilityWidget::PaintVitalBars(FSlateWindowElementList& Draw, int32 L
         const FSlateRenderTransform& Transform = G.GetAccumulatedRenderTransform();
         const float Width = TransformVector(Transform, FVector2f(Size.X, 0.f)).Size();
         // 原生命贴图有上下留白，能量底槽自带硬边。条带取纹理中线，外沿交给覆盖率处理。
-        const bool bLife = Image == HealthAmount || Image == ShieldAmount;
+        const bool bLife = Image == HealthAmount || Image == ShieldAmount || Image == HpLost || Image == DynamicProtector;
         const float Fill = bLife ? .42f : (Image == EnergyBackground ? .82f : 1.f);
         const float Height = TransformVector(Transform, FVector2f(0.f, Size.Y * Fill)).Size();
         if (Width <= 0.f || Height <= 0.f) continue;

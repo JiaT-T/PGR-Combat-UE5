@@ -9,6 +9,8 @@
 class ANanamiTrainingTarget;
 class UNanamiDefenseComponent;
 class UCapsuleComponent;
+class UMaterialInterface;
+class UMaterialInstanceDynamic;
 
 namespace GardenerCombat
 {
@@ -42,6 +44,7 @@ public:
     bool AdvanceGather(float Frame, const FTransform& PoseTransform);
     void CancelAttack();
     void SetPresentationPaused(bool bHide);
+    void SyncMatrixOutline(double Elapsed);
     float WarningLeft() const;
     static float HurtRadius();
     FVector Feet() const;
@@ -93,6 +96,9 @@ private:
     UPROPERTY() TObjectPtr<UCapsuleComponent> Hull;
     TWeakObjectPtr<ACharacter> Player;
     TWeakObjectPtr<UNanamiDefenseComponent> Defense;
+    UPROPERTY() TObjectPtr<UMaterialInterface> MatrixMaterial;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> PriorOutline;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> MatrixOutline;
     EPhase Phase = EPhase::Idle;
     FName Pose;
     float Age = 0.f, Duration = 0.f;

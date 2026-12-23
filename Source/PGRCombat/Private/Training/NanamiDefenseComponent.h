@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/NanamiReadout.h"
 #include "Components/ActorComponent.h"
 #include "NanamiDefenseComponent.generated.h"
 
@@ -26,8 +27,12 @@ public:
     void Guarded(bool bShockwave, int32 Added);
     void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored);
     void EnterMatrix();
+    NanamiStrike::FReadout& Readout() { return Feedback; }
+    const NanamiStrike::FReadout& Readout() const { return Feedback; }
     float GetThreatRate() const;
     float MatrixRemaining() const;
+    double MatrixStartedAt() const { return MatrixUntil > 0. ? MatrixUntil - 3.2 : -1.; }
+    double LastHurtAt() const { return HurtAt; }
     bool IsDefeated() const { return bDefeated; }
     bool HasReactionClip() const;
     void ResetPlayer();
@@ -36,6 +41,7 @@ public:
     virtual void TickComponent(float DeltaTime, ELevelTick Type, FActorComponentTickFunction* Fn) override;
 
 private:
+    NanamiStrike::FReadout Feedback;
     void PlayReaction(bool bDeath, bool bHeavy, float HitDuration, float Rise);
     enum class ELaunch : uint8 { None, Air, Landing, Rising };
     void EndLaunch();
@@ -62,6 +68,7 @@ private:
     int64 DodgedInstance = 0;
     double SlowUntil = -1.;
     double MatrixUntil = -1.;
+    double HurtAt = -1.;
     double RecoverAt = -1.;
     int32 PausedInstance = INDEX_NONE;
     float RateBeforePause = 1.f;

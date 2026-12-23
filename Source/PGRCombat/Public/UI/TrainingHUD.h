@@ -3,6 +3,8 @@
 #include "GameFramework/HUD.h"
 #include "TrainingHUD.generated.h"
 
+class ACharacter;
+class UCombatComponent;
 class UUserWidget;
 class UTexture2D;
 class UMaterialInterface;
@@ -23,6 +25,19 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    void LoadCombatScreen();
+    void UpdateCombatScreen(ACharacter* Character, const UCombatComponent* Combat, bool bCinematic);
+
+    UPROPERTY(Transient)
+    TObjectPtr<APostProcessVolume> CombatScreenVolume;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> CombatScreenMaterial;
+    TWeakObjectPtr<ACharacter> ScreenOwner;
+    bool bLowLife = false;
+    double LifeEdgeAt = -1.;
+    float EdgeOpacity = 0.f;
+    float LowOpacity = 0.f;
+
     struct FUltimateScreenClip
     {
         float Start = 0.f;

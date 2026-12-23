@@ -25,6 +25,12 @@ namespace NanamiStrike
         }
     }
 
+    bool IsFireDamage(int32 Magic)
+    {
+        return Magic == 130890 || Magic == 130891 || Magic == 130892 || Magic == 130893 ||
+            Magic == 130897 || Magic == 130899 || Magic == 200213;
+    }
+
     FDamageModifiers FReceiverStatus::BeforeDamage(int32 Magic, bool bSSS, bool bWeapon)
     {
         // 130822 is a whitelist. Enhanced axe rays benefit from an existing
@@ -46,12 +52,43 @@ namespace NanamiStrike
         // 100086 / 100087 at Lv.18. Type 71 can benefit from an existing
         // armor debuff, but a burn tick must never apply or renew it.
         if (Magic != 200213) ArmorLeft = ArmorDuration;
-        const bool bFire = Magic == 130890 || Magic == 130891 || Magic == 130892 || Magic == 130893 ||
-            Magic == 130897 || Magic == 130899 || Magic == 200213;
+        const bool bFire = IsFireDamage(Magic);
         const bool bReduced = (bFire ? FireLeft : ThunderLeft) > 0.f;
         // 10552502 supplies both 180810 and 180811 (+10 each). Group 216/219
         // refreshes a single value, even on multihit skills.
         return {bReduced ? (bSSS ? 45 : 25) : 0, ArmorLeft > 0.f ? 20 : 0};
+    }
+
+    bool FArmorAffix::Set(int32 BuffId, bool bApplied)
+    {
+        if (!bApplied)
+        {
+            if (Buff != BuffId || !IsActive()) return false;
+            *this = {};
+            return true;
+        }
+        // Buff -> NpcAffix. Only group 226 has a displayable binding in these rows.
+        double Seconds;
+        bool bUsePojia = false;
+        switch (BuffId)
+        {
+        case 106175: case 106178: case 106180:
+            Seconds = 2.;
+            bUsePojia = true;
+            break;
+        case 118516: case 118529: case 112444: case 117480: case 590660:
+            Seconds = 8.;
+            break;
+        case 112443: case 117479:
+            Seconds = 8.1;
+            break;
+        case 118555: case 118556:
+            Seconds = 20.;
+            break;
+        default: return false;
+        }
+        *this = {BuffId, Seconds, Seconds, bUsePojia};
+        return true;
     }
 
     void FReceiverStatus::Advance(double Delta, TFunctionRef<void(int32)> Pulse)
@@ -66,6 +103,7 @@ namespace NanamiStrike
             ThunderLeft = FMath::Max(0., ThunderLeft - Step);
             FireLeft = FMath::Max(0., FireLeft - Step);
             ArmorLeft = FMath::Max(0., ArmorLeft - Step);
+            if (Special.IsActive() && (Special.Left -= Step) <= UE_SMALL_NUMBER) Special = {};
         };
         Heat.Advance(Delta, [&](int32 Count, double At)
         {

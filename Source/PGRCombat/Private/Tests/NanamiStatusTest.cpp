@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/NanamiStatus.h"
+#include "Combat/NanamiReadout.h"
 #include "Combat/NanamiStrike.h"
 #include "Misc/AutomationTest.h"
 
@@ -9,7 +10,48 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNanamiStatusRules, "PGR.Strike.Status",
 bool FNanamiStatusRules::RunTest(const FString&)
 {
     using namespace NanamiStrike;
+    FRollLayout Layout;
+    Layout.Occupied.Add({570., 0., 1340., 150.});
+    Layout.Occupied.Add({631., 400., 817., 508.});
+    TestEqual(TEXT("First field pulse below enemy status row"), Layout.Place(1150., 1300., 36., 1080.), 182.);
+    TestEqual(TEXT("Second pulse below first"), Layout.Place(1150., 1300., 74., 1080.), 240.);
+    TestEqual(TEXT("Axe finisher clears combo label"), Layout.Place(675., 895., 473., 1080.), 368.);
+    TestEqual(TEXT("Adjacent number remains projected"), Layout.Place(930., 1090., 467., 1080.), 467.);
+    FReadout Rolls;
+    Rolls.Add(1., ERoll::Electric, 0, {}, true, true);
+    Rolls.Add(1., ERoll::Fire, 500, {}, true, true);
+    Rolls.Add(1., ERoll::BurnDamage, 10, {}, false, true);
+    Rolls.Add(1., ERoll::NormalMyself, 30, {}, false, true);
+    TestEqual(TEXT("Actual amounts only"), Rolls.Numbers().Num(), 3);
+    TestEqual(TEXT("Neither self damage nor a periodic pulse stacks combo"), Rolls.Combo(1.), 1);
+    Rolls.Expire(1.5);
+    TestTrue(TEXT("Only the longer incoming clip remains"), Rolls.Numbers().Num() == 1 && Rolls.Numbers()[0].IsIncoming());
+    Rolls.Expire(1.75);
+    Rolls.Add(2., ERoll::Electric, 42, {}, true, false);
+    TestTrue(TEXT("Cinematic suppresses number, not the settled hit count"),
+        Rolls.Numbers().IsEmpty() && Rolls.Combo(4.99) == 2 && Rolls.Combo(5.) == 0);
+    Rolls.Add(5., ERoll::Fire, 42, {}, true, true);
+    TestEqual(TEXT("New chain after three seconds"), Rolls.Combo(5.), 1);
+    Rolls.Add(5., ERoll::NormalMyself, 7, {}, false, true);
+    Rolls.Clear(false);
+    TestTrue(TEXT("Removing the receiver leaves only the player loss"), Rolls.Numbers().Num() == 1 &&
+        Rolls.Numbers()[0].IsIncoming() && !Rolls.Combo(5.));
+    Rolls.Clear();
+    TestTrue(TEXT("Encounter reset clears all readouts"), Rolls.Numbers().IsEmpty() && !Rolls.Combo(5.));
+
     FReceiverStatus S;
+    for (int32 Id : {100087, 130823, 130826, 130835, 130838, 250})
+        TestFalse(TEXT("Ordinary reductions and TranslateId cannot populate armor break"), S.Special.Set(Id, true));
+    TestTrue(TEXT("Confirmed physical affix"), S.Special.Set(106175, true));
+    S.Advance(1.4, [](int32) {});
+    TestTrue(TEXT("Receiver time drives expiry"), FMath::IsNearlyEqual(S.Special.Left, .6));
+    S.Special.Set(106175, true);
+    TestTrue(TEXT("Refresh retimes the same slot"), S.Special.bPojia && S.Special.Left == 2.);
+    S.Special.Set(118555, true);
+    TestFalse(TEXT("Stale removal ignored"), S.Special.Set(106175, false));
+    TestTrue(TEXT("Second family and extended duration"), !S.Special.bPojia && S.Special.Left == 20.);
+    S.Advance(20.1, [](int32) {});
+    TestFalse(TEXT("No residual special state"), S.Special.IsActive());
     S.Heat.Ignite();
     TestFalse(TEXT("No stacks, no ignition"), S.Heat.IsBurning());
     for (int32 I = 0; I < 4; ++I) S.Heat.Add(false);

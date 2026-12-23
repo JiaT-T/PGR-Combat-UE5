@@ -193,7 +193,9 @@ void UNanamiAbilityWidget::RefreshEnemy(const ANanamiTrainingTarget* Target)
         Show(Number, Two + Count - 2, {228., 32.25 + Rise}, GlyphSize);
     }
     // PanelZhuangjiaDebuff is distinct from the ordinary armor reduction (100087).
-    Show(ArmorSlot, EmptyArmor, {262., Top.Y + Rise}, {40.5, 40.5});
+    EnemyArmorCenter = {262., Top.Y + Rise};
+    if (!Target->GetStatus().Special.IsActive() || AffixTextures.IsEmpty())
+        Show(ArmorSlot, EmptyArmor, EnemyArmorCenter, {40.5, 40.5});
 
     for (int32 I = 0; I < PartCount; ++I)
         if (!(Visible & (1u << I)) && EnemyImages[I]->IsVisible())

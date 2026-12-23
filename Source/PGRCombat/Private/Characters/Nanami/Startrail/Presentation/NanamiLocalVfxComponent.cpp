@@ -1,6 +1,7 @@
 #include "NanamiLocalVfxComponent.h"
 #include "NanamiWeaponThunder.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/PointLightComponent.h"
 #include "Motion/CombatMotionComponent.h"
 #include "Motion/PGRAnimNotify_WorldNiagaraOnce.h"
 #include "Combat/CombatComponent.h"
@@ -55,6 +56,7 @@ namespace
     // Both playback and async streaming use the nine original Atk42Fuzi materials.
     FString MaterialClip(const FString& Clip)
     {
+        if (Clip.StartsWith(TEXT("Fx"))) return TEXT("Feedback");
         return Clip == AxeWeapon ? FString(Axe42Fuzi) : Clip;
     }
 
@@ -267,6 +269,7 @@ void UNanamiLocalVfxComponent::InitializeComponent()
     const UWorld* World = GetWorld();
     if (World && World->IsGameWorld() && World->GetNetMode() != NM_DedicatedServer)
     {
+        PrefetchFeedback();
         FieldSource = GetOwner()->FindComponentByClass<UNanamiFormComponent>();
         if (FieldSource.IsValid())
             FieldSource->OnUltimateFieldChanged.AddUObject(this, &ThisClass::SyncUltimateField);
@@ -614,7 +617,8 @@ TUniquePtr<UNanamiLocalVfxComponent::FClip> UNanamiLocalVfxComponent::ReadClip(c
     // 13083615 / 13083815 共用 12 秒 FxR5YongyechaoBuff。
     // Atk52 的 Remaining 子树在第 308 帧才结束。原包中两种大招爆发的生命周期上限都是 7 秒。
     const bool bUltimateBurst = ClipName == TEXT("Attack51_Burst") || ClipName == TEXT("Attack52_Impact");
-    const int32 MaxFrames = ClipName == StarField ? 12 * 60 : (bUltimateBurst ? 7 * 60 : 240);
+    const bool bAffix = ClipName == TEXT("FxZhiyePodun") || ClipName == TEXT("FxTongyongJianfang");
+    const int32 MaxFrames = ClipName == StarField ? 12 * 60 : bAffix ? 5 * 60 : (bUltimateBurst ? 7 * 60 : 240);
     if (Magic != 0x31584650 || NumLayers < 1 || NumLayers > 64 || NumFrames < 1 || NumFrames > MaxFrames)
     {
         return nullptr;
@@ -754,7 +758,7 @@ FTransform UNanamiLocalVfxComponent::GetOrigin(const FCue& Cue) const
 }
 
 // 启动一份独立播放实例；新连段不会移动已脱手的残留特效。
-void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double Overshoot)
+void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double Overshoot, const FTransform* WorldPose)
 {
     if (IsWeaponCase(Cue.Anchor) && (!CharacterMesh.IsValid() || !CharacterMesh->DoesSocketExist(FName(*Cue.Anchor))))
     {
@@ -790,7 +794,8 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     Effect.Clip = Clip;
     Effect.Age = Overshoot;
     Effect.MontageId = MontageId;
-    Effect.Origin = GetOrigin(Cue);
+    Effect.bWorldFeedback = WorldPose != nullptr;
+    Effect.Origin = WorldPose ? *WorldPose : GetOrigin(Cue);
     Effect.Planted.Init(false, Clip->Layers.Num());
     auto* Bloom = GetWorld()->GetSubsystem<UTrainingBloomSubsystem>();
     const FString SourceClip = MaterialClip(Cue.Clip);
@@ -1057,6 +1062,8 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
             UV1.Emplace(A / 255.f, CustomUV);
             Colors.Emplace(R / 255.f, G / 255.f, B / 255.f, A / 255.f);
         }
+        if (Effect.bWorldFeedback && Layer.StartsWith(TEXT("FxMe1ArmorMd010091Death_GPU")))
+            FaceDeathParticles(Effect.Origin, Positions);
         Triangles.SetNumUninitialized(Indices);
         bool bValid = true;
         for (int32& J : Triangles)
@@ -1146,7 +1153,29 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
                 const FVector Cam=PC->PlayerCameraManager->GetCameraLocation();const auto Tf=Part->GetComponentTransform();
                 if(Layer==TEXT("E3BladeMd010011L")){UV2.Reserve(Vertices);UV3.Reserve(Vertices);for(int v=0;v<Vertices;++v){const auto V=(Cam-Tf.TransformPosition(Positions[v]))*.01;const auto N=Tf.TransformVectorNoScale(FVector(C.N[v])).GetSafeNormal();UV1[v]=FVector2D(V.Y,V.Z);UV2.Emplace(V.X,N.X);UV3.Emplace(N.Y,N.Z);}}
                 Material->SetVectorParameterValue(TEXT("OriginalTint"),C.C[Sample]);Material->SetScalarParameterValue(TEXT("OriginalRim"),C.R[Sample]);
-            }else SetMaterialFrame(*Material, Effect.Cue.Clip, Layer, Sample);
+            }
+            else if (Effect.Cue.Clip == TEXT("FxJixianshanbi"))
+            {
+                // The original mesh animator drives ST, tint and brightness on every sampled frame.
+                const int64 ChannelsAt = Reader.Tell();
+                Reader.Seek(Offset - sizeof(int32));
+                int32 BlockSize = 0;
+                Reader << BlockSize;
+                if (ChannelsAt + 12 * sizeof(float) != int64(Offset) + BlockSize)
+                {
+                    Part->SetVisibility(false);
+                    continue;
+                }
+                Reader.Seek(ChannelsAt);
+                SetMaterialFrame(*Material, Effect.Cue.Clip, Layer, Sample);
+                for (const FName Key : {FName(TEXT("MainST")), FName(TEXT("MainTint")), FName(TEXT("Effects"))})
+                {
+                    FLinearColor Channel;
+                    Reader << Channel.R << Channel.G << Channel.B << Channel.A;
+                    Material->SetVectorParameterValue(Key, Channel);
+                }
+            }
+            else SetMaterialFrame(*Material, Effect.Cue.Clip, Layer, Sample);
         }
         if (UsesOvernightAttack02(Effect.Cue.Clip) && IsOvernightAttack02Layer(Layer) && Layer.EndsWith(TEXT("_Star")))
         {
@@ -1216,6 +1245,7 @@ void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
 // 销毁独立渲染件，不留下已被打断的跟武器层。
 void UNanamiLocalVfxComponent::DestroyPlayback(FPlayback& Effect)
 {
+    if (Effect.SceneLight.IsValid()) Effect.SceneLight->DestroyComponent();
     if (Effect.Thunder) Effect.Thunder->Destroy();
     for (const auto& Layer : Effect.Layers)
     {
@@ -1336,6 +1366,7 @@ void UNanamiLocalVfxComponent::SyncUltimateField()
 void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    const bool bCloseUp = FieldSource.IsValid() && FieldSource->IsInUltimateCloseUp();
     UAnimInstance* Anim = PlannedAnim.Get();
     const FAnimMontageInstance* Current = Anim ? Anim->GetMontageInstanceForID(PlannedMontageId) : nullptr;
     const bool bLive = Current && Current->IsActive();
@@ -1412,10 +1443,9 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
                 *Shield.GetRotation().GetAxisX().ToCompactString(), *Shield.GetRotation().GetAxisY().ToCompactString(),
                 *Shield.GetRotation().GetAxisZ().ToCompactString());
         }
-        if (Frame != Fx.LastFrame)
-        {
-            ApplyFrame(Fx, Frame);
-        }
+        if (Fx.bWorldFeedback && (Frame != Fx.LastFrame || Fx.bSuppressed != bCloseUp))
+            UpdateFeedback(Fx, bCloseUp);
+        if (Frame != Fx.LastFrame) ApplyFrame(Fx, Frame);
     }
     if (!bLive)
     {

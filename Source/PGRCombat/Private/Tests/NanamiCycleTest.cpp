@@ -17,6 +17,8 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "UnrealClient.h"
+#include "UI/NanamiAbilityWidget.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
 
 namespace NanamiCycle
 {
@@ -279,6 +281,19 @@ namespace NanamiCycle
             Do([this]() { Check(SP() == 12 + Form->GetHoldUnits() * 3 && Star() == 100 - 5 * Form->GetHoldUnits(),
                 TEXT("Ultimate restores only separation")); });
         }
+        void CheckAffixFade(bool bBurn, bool bExpected)
+        {
+            if (!Target()->GetGardener() || !FApp::CanEverRender()) return;
+            TArray<UUserWidget*> Widgets;
+            UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, Widgets, UNanamiAbilityWidget::StaticClass(), false);
+            if (Widgets.Num() != 1) { Check(false, TEXT("One active battle HUD")); return; }
+            const UWidget* Thunder = Widgets[0]->GetWidgetFromName(TEXT("EnemyThunderFade"));
+            const UWidget* Fire = Widgets[0]->GetWidgetFromName(TEXT("EnemyFireFade"));
+            Check(Thunder && Fire && Thunder->IsVisible() == (bExpected && !bBurn) &&
+                Fire->IsVisible() == (bExpected && bBurn) && !Target()->GetStatus().Special.IsActive(),
+                TEXT("FadeEffect follows only the active element in the normal row"));
+        }
+
         void WatchStatus(bool bBurn)
         {
             Do([this, bBurn]() {
@@ -340,8 +355,17 @@ namespace NanamiCycle
             });
             if (Form->HasWeapon512326())
             {
-                Delay(3.5);
-                Do([this]() {
+                Steps.Add([this, bBurn]() {
+                    const auto& S = Target()->GetStatus();
+                    return (bBurn ? S.FireLeft : S.ThunderLeft) < .65;
+                });
+                Do([this,bBurn]() {
+                    CheckAffixFade(bBurn, true);
+                    Capture(TEXT("affix-expiring"));
+                });
+                Delay(.85);
+                Do([this,bBurn]() {
+                    CheckAffixFade(bBurn, false);
                     Check(!Target()->GetStatus().FireLeft && !Target()->GetStatus().ThunderLeft,
                         TEXT("Weapon resistance expires after final field pulse"));
                 });

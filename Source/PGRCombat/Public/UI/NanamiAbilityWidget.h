@@ -99,9 +99,15 @@ private:
     void RefreshUltimateIcon();
     void RefreshResources();
     void RefreshVitals();
+    void RefreshDamageBars(double Now);
     void ConfigureVitals();
     void LoadStatusTextures();
     void LoadEnemyAssets();
+    void LoadFeedbackAssets();
+    int32 PaintReadout(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& Style) const;
+    UPROPERTY() TArray<TObjectPtr<UTexture2D>> FeedbackTextures;
+    UPROPERTY() TArray<TObjectPtr<UTexture2D>> AffixTextures;
+    FVector2D EnemyArmorCenter = FVector2D::ZeroVector;
     void ConfigureEnemy(UCanvasPanel& Root);
     void RefreshEnemy(const ANanamiTrainingTarget* Target);
     void ConfigureStatus();
@@ -128,7 +134,14 @@ private:
         float MaxLife = 0.f;
         float Shield = 0.f;
         float Energy = 0.f;
+        float PriorLife = 0.f;
+        float PriorShield = 0.f;
+        double LifeLossAt = -1.;
+        double AbsorbedAt = -1.;
     } Vitals;
+    UPROPERTY() TObjectPtr<UTexture2D> TransitionTexture;
+    UPROPERTY(Transient) TObjectPtr<UImage> HpLost;
+    UPROPERTY(Transient) TObjectPtr<UImage> DynamicProtector;
     void PaintVitalBars(FSlateWindowElementList& Draw, int32 Layer, const FWidgetStyle& Style) const;
     UPROPERTY(Transient)
     TObjectPtr<UImage> ShieldAmount;

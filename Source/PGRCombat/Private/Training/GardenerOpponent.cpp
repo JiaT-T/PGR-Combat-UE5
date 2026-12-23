@@ -1,4 +1,5 @@
 #include "Training/GardenerOpponent.h"
+#include "Characters/Nanami/Startrail/Presentation/NanamiLocalVfxComponent.h"
 
 #include "Training/NanamiDefenseComponent.h"
 #include "Training/NanamiTrainingTarget.h"
@@ -7,6 +8,8 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/DamageType.h"
 #include "Kismet/GameplayStatics.h"
@@ -60,6 +63,9 @@ AGardenerOpponent::AGardenerOpponent()
     Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Body->SetCanEverAffectNavigation(false);
     SetCanBeDamaged(true);
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Outline(
+        TEXT("/Game/Characters/Nanami/Startrail/VFX/Feedback/M_FxJixianshanbiShader.M_FxJixianshanbiShader"));
+    MatrixMaterial = Outline.Object;
 }
 
 float AGardenerOpponent::HurtRadius() { return BodyRadius; }
@@ -173,6 +179,38 @@ void AGardenerOpponent::SamplePose()
     // recovery so a short stun cannot jump straight from a bent pose to idle.
     if (Phase == EPhase::Stun) At *= Length / Duration;
     Body->SetPosition(FMath::Min(At, Length), false);
+}
+
+void AGardenerOpponent::SyncMatrixOutline(double Elapsed)
+{
+    if (!MatrixMaterial || !SourceOutline || !SourceOutline->GetSkeletalMeshAsset()) return;
+    // 100061 runs for 0.2 s before 100068 (3 s). The latter targets the slowed
+    // receiver. Its FxJixianshanbiShader animates XCharacter/Outline, not the HUD.
+    const double AgeInBuff = Elapsed - .2;
+    if (AgeInBuff < 0. || AgeInBuff >= 3.2 || bDead || bPausedForCamera)
+    {
+        if (MatrixOutline && SourceOutline->GetMaterial(0) == MatrixOutline)
+            SourceOutline->SetMaterial(0, PriorOutline);
+        MatrixOutline = nullptr;
+        PriorOutline = nullptr;
+        return;
+    }
+    if (!MatrixOutline)
+    {
+        PriorOutline = SourceOutline->GetMaterial(0);
+        MatrixOutline = UMaterialInstanceDynamic::Create(MatrixMaterial, this);
+        SourceOutline->SetMaterial(0, MatrixOutline);
+    }
+    const bool bExit = AgeInBuff >= 3.;
+    const float T = float(bExit ? (AgeInBuff - 3.) / .2 : FMath::Min(1., AgeInBuff / .1));
+    const float Width = .5f * FMath::SmoothStep(0.f, 1.f, bExit ? 1.f - T : T);
+    const float Bright = bExit ? FMath::CubicInterp(1.f, 0.f, 0.f, -3.3384976f, T) : T;
+    const FLinearColor Low(.12475202f,.13987046f,.18400003f);
+    const FLinearColor High(.58039576f,.64431304f,.8308824f);
+    const float Loop = (AgeInBuff < .1 || bExit) ? 0.f : float(FMath::Fmod(AgeInBuff - .1, 2.));
+    const FLinearColor Color = FMath::Lerp(Low, High, 1.f - FMath::Abs(Loop - 1.f));
+    MatrixOutline->SetScalarParameterValue(TEXT("XCharOutlineWidth"), Width);
+    MatrixOutline->SetVectorParameterValue(TEXT("OutlineColor"), Color * Bright);
 }
 
 void AGardenerOpponent::SetPresentationPaused(bool bHide)
@@ -359,6 +397,12 @@ void AGardenerOpponent::React(const FBlow* B, bool bKilled)
     {
         if (ActiveOriginalSkill >= 902105) ClearCharge();
         SupplyResolvedDeath();
+        // Only the original add-missile notification requests the 902199 effect.
+        if (bDeathEffectRequested && !bPausedForCamera && Player.IsValid())
+        {
+            if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>())
+                Fx->PlayReceiverDeath(Feet(), GetActorQuat());
+        }
         Hull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Reaction = nullptr;
         PlayPhase(EPhase::Dead, TEXT("Death"));

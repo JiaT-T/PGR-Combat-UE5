@@ -1,4 +1,5 @@
 #include "Training/NanamiDefenseComponent.h"
+#include "Characters/Nanami/Startrail/Presentation/NanamiLocalVfxComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -106,6 +107,8 @@ void UNanamiDefenseComponent::EnterMatrix()
 {
     ImpactPause();
     MatrixUntil = SlowUntil + 3.;
+    if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>())
+        Fx->PlayMatrix(FTransform(Player->GetActorQuat(), Player->GetCharacterMovement()->GetActorFeetLocation()));
     UE_LOG(LogTemp, Display, TEXT("DEFENSE matrix id=%lld slow=0.2/0.10 field=3.0/0.05 cooldown=%.2f"),
         Combat->GetActiveInstanceId(), Orbs->GetMatrixCooldown());
 }
@@ -134,6 +137,8 @@ bool UNanamiDefenseComponent::AvoidContact(const AActor* Source)
 
 void UNanamiDefenseComponent::Guarded(bool bShockwave, int32 Added)
 {
+    if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>())
+        Fx->PlayGuard(FTransform(Player->GetActorQuat(), Player->GetCharacterMovement()->GetActorFeetLocation()));
     UE_LOG(LogTemp, Display, TEXT("DEFENSE guard id=%lld source=%d added=%d crystals=%d"),
         Combat->GetActiveInstanceId(), bShockwave ? 13082404 : 0, Added, Orbs->GetOrbState().Stars);
 }
@@ -227,9 +232,18 @@ bool UNanamiDefenseComponent::HasReactionClip() const
 void UNanamiDefenseComponent::ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored)
 {
     const float Shield = Form->GetFormShield();
+    // NormalMyself displays life actually lost. A shield-only or guarded contact never prints a zero.
+    Feedback.Add(GetWorld()->GetTimeSeconds(), NanamiStrike::ERoll::NormalMyself, FMath::RoundToInt(Lost),
+        Player->GetCharacterMovement()->GetActorFeetLocation() + FVector::UpVector * 100., false, true);
+    // FightConfig.FightHurtPercent, ScreenEffect 100001. Shield absorption is not lost HP.
+    if (Lost > 0.f && Lost >= .05f * Combat->GetMaxLife()) HurtAt = GetWorld()->GetTimeSeconds();
     const bool bBreak = PriorShield > 0.f && Shield <= 0.f;
     bDefeated = Combat->GetCurrentLife() <= 0.f;
-    if (bDefeated) SlowUntil = MatrixUntil = -1.;
+    if (bDefeated)
+    {
+        SlowUntil = MatrixUntil = -1.;
+        if (auto* Fx = Player->FindComponentByClass<UNanamiLocalVfxComponent>()) Fx->ResetFeedback(true);
+    }
     const auto* Incoming = Enemy ? Enemy->IncomingBlow() : nullptr;
     if (Incoming) Enemy->ConfirmImpact();
     const bool bHeavy = bBreak || (Incoming ? Incoming->Type == 5 : Lost >= .25f * Combat->GetMaxLife());
@@ -260,7 +274,8 @@ void UNanamiDefenseComponent::ResetPlayer()
     Reaction = nullptr;
     RestoreWeapons();
     bDefeated = false;
-    RecoverAt = SlowUntil = MatrixUntil = -1.;
+    Feedback.Clear();
+    HurtAt = RecoverAt = SlowUntil = MatrixUntil = -1.;
     Combat->FinishHitReaction(true);
     if (const auto* PC = Cast<ATrainingPlayerController>(Player->GetController()))
         if (auto* Stand = PC->GetTrainingTarget()) Stand->Place(*Player);
@@ -271,6 +286,7 @@ void UNanamiDefenseComponent::TickComponent(float DeltaTime, ELevelTick Type, FA
 {
     Super::TickComponent(DeltaTime, Type, Fn);
     const double Now = GetWorld()->GetTimeSeconds();
+    Feedback.Expire(Now);
     if (Now >= SlowUntil || !Combat->IsDodging()) ReleasePause();
     if (PushAge < PushSeconds)
     {

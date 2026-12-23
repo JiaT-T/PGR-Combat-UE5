@@ -62,6 +62,8 @@ public:
     double GetLastDamageTime() const { return LastDamageTime; }
     int32 GetLostHealth() const { return MaxHP - HP; }
     const NanamiStrike::FReceiverStatus& GetStatus() const { return Status; }
+    // Presentation of a resolved receiver buff. This never grants a new shred to the attacker.
+    bool ObserveArmorAffix(int32 BuffId, bool bApplied) { return HP > 0 && Status.Special.Set(BuffId, bApplied); }
     int32 GetFieldHits() const { return FieldHits; }
     int32 GetBurnHits() const { return BurnHits; }
 
@@ -94,6 +96,7 @@ private:
     TWeakObjectPtr<UNanamiImpactCamera> Camera;
 
     TWeakObjectPtr<class UNanamiDefenseComponent> Defense;
+    TWeakObjectPtr<class UNanamiLocalVfxComponent> FeedbackVfx;
     static constexpr float WindUp = 1.4f;
     static constexpr float DangerRadius = 205.f;
     float ThreatClock = 0.f;

@@ -11,6 +11,7 @@ class UAnimSequenceBase;
 class UMaterialInterface;
 class UProceduralMeshComponent;
 class USkeletalMeshComponent;
+class UPointLightComponent;
 class UCombatMotionComponent;
 struct FCombatMontagePlayback;
 struct FNanamiWeaponThunder;
@@ -23,6 +24,15 @@ class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNot
 
 public:
     UNanamiLocalVfxComponent();
+    // Combat contacts use world-space anchors and survive montage transitions.
+    void PlayContact(int32 Missile, const FVector& Feet, const FVector& Direction);
+    void PlayReceiverDeath(const FVector& Feet, const FQuat& Facing);
+    void PlayMatrix(const FTransform& At);
+    void PlayGuard(const FTransform& At);
+    void PlayMarkBurst(const FVector& HitCase);
+    void SyncReceiverEffects(const FVector& HitCase, bool bArmor, bool bResist, bool bMarked);
+    void ResetFeedback(bool bIncludePlayer);
+    bool IsPlayingFeedback(const TCHAR* Clip) const;
     FString GetTrainingCameraCurveFile(FName Action) const override;
     TOptional<FSphere> GetTrainingCameraEffectBounds() const override;
     bool ReplacesEffectNotify(const USkeletalMeshComponent& Mesh, const UAnimSequenceBase& Animation,
@@ -92,6 +102,9 @@ private:
         FCue Cue;
         TArray<TWeakObjectPtr<UProceduralMeshComponent>> Layers;
         TArray<bool> Planted;
+        TWeakObjectPtr<UPointLightComponent> SceneLight;
+        bool bWorldFeedback = false;
+        bool bSuppressed = false;
         TSharedPtr<FNanamiWeaponThunder> Thunder;
         FTransform Origin = FTransform::Identity;
         double Age = 0;
@@ -108,7 +121,12 @@ private:
     // 读取几何快照并缓存帧索引。
     const FClip* GetClip(const FString& ClipName);
     // 将一条表现事件生成到世界、落地点或武器骨骼。
-    void StartCue(const FCue& Cue, int32 MontageId, double Overshoot);
+    void StartCue(const FCue& Cue, int32 MontageId, double Overshoot, const FTransform* WorldPose = nullptr);
+    void PrefetchFeedback();
+    void PlayFeedback(const TCHAR* Name, const FTransform& Pose, FName Trigger);
+    void StopFeedback(FName Trigger);
+    void UpdateFeedback(FPlayback& Fx, bool bCinematic);
+    void FaceDeathParticles(const FTransform& Pose, TArray<FVector>& Positions) const;
     // 根据挂点方式计算本次特效的局部到世界变换。
     FTransform GetOrigin(const FCue& Cue) const;
     void UpdateAxe42(FPlayback& Fx, float DeltaSeconds) const;

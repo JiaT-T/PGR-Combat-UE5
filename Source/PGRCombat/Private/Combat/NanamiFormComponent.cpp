@@ -390,6 +390,20 @@ bool UNanamiFormComponent::HasEmberEmblem() const
     return GetWorld() && GetWorld()->GetTimeSeconds() < EmberExpiresAt;
 }
 
+float UNanamiFormComponent::UltimateCloseUpEnd(FName Action)
+{
+    return Action == TEXT("Attack51") ? 6.13f : Action == TEXT("Attack52") ? 4.55f : 0.f;
+}
+
+bool UNanamiFormComponent::IsInUltimateCloseUp() const
+{
+    if (!Combat || !Motion || !Combat->GetActiveInstanceId()) return false;
+    const float End = UltimateCloseUpEnd(Combat->GetActiveActionId());
+    if (End <= 0.f) return false;
+    const float Time = Motion->GetActionMontagePosition();
+    return Time >= 0.f && Time < End;
+}
+
 bool UNanamiFormComponent::HasUltimateField() const
 {
     return GetWorld() && GetWorld()->GetTimeSeconds() < FieldExpiresAt;

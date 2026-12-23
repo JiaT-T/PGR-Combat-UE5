@@ -83,6 +83,9 @@ public:
     int32 GetHoldUnits() const { return HoldUnits; }
     int32 GetUltimateSkillId() const { return UltimateSkillId; }
     bool HasEmberEmblem() const;
+    // The camera returns before the ultimate montage and its gameplay protection end.
+    static float UltimateCloseUpEnd(FName Action);
+    bool IsInUltimateCloseUp() const;
     bool HasUltimateField() const;
     int64 GetFieldCast() const { return FieldCast; }
     double GetFieldStart() const { return FieldExpiresAt - 12.; }

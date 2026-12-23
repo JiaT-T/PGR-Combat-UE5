@@ -1,4 +1,5 @@
 #include "Training/NanamiTrainingTarget.h"
+#include "Characters/Nanami/Startrail/Presentation/NanamiLocalVfxComponent.h"
 #include "Training/NanamiDefenseComponent.h"
 #include "Training/GardenerOpponent.h"
 #include "Misc/CommandLine.h"
@@ -128,7 +129,10 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
         return;
     }
     HP = MaxHP;
+    FeedbackVfx = Player.FindComponentByClass<UNanamiLocalVfxComponent>();
+    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false);
     ++PlacementSerial;
+    if (Defense.IsValid()) Defense->Readout().Clear();
     LastDamageTime = -100.;
     MarkMagic = 0;
     MarkSource = 0;
@@ -152,6 +156,8 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
 void ANanamiTrainingTarget::EndPlay(const EEndPlayReason::Type Reason)
 {
     ReleaseImpact();
+    if (FeedbackVfx.IsValid()) FeedbackVfx->ResetFeedback(false);
+    if (Defense.IsValid()) Defense->Readout().Clear(false);
     if (IsValid(Gardener)) Gardener->Destroy();
     Gardener = nullptr;
     if (Form.IsValid()) Form->OnHoldUnitPaid.RemoveAll(this);
@@ -176,9 +182,15 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
     }
     const double Now = GetWorld()->GetTimeSeconds();
     if (Now >= ReleaseAt || Instance != Combat->GetActiveInstanceId()) ReleaseImpact();
+    if (IsValid(Gardener))
+    {
+        const double MatrixStart = Defense.IsValid() ? Defense->MatrixStartedAt() : -1.;
+        Gardener->SyncMatrixOutline(MatrixStart >= 0. ? Now - MatrixStart : -1.);
+    }
     if (Defense.IsValid() && Defense->IsDefeated())
     {
         Status = {};
+        if (FeedbackVfx.IsValid()) FeedbackVfx->SyncReceiverEffects(FVector::ZeroVector, false, false, false);
         MarkMagic = 0;
         WarningLeft = 0.f;
         return;
@@ -197,11 +209,25 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         Attacker->GetActorLocation(), GetActorLocation(), Radius, DeltaSeconds, Defense.IsValid() ? Defense->GetThreatRate() : 1.f);
     if (bHadLag != Lag.IsActive())
         UE_LOG(LogTemp, Display, TEXT("STATUS lag active=%d pos=%.4f rate=%.3f"), Lag.IsActive(), Motion->GetActionMontagePosition(), ReceiverRate);
+    // The first field pulse may land on the frame that returns to gameplay.
+    const bool bHide = Form->IsInUltimateCloseUp();
+    if (bCinematic != bHide)
+    {
+        bCinematic = bHide;
+        if (Gardener) Gardener->SetPresentationPaused(bHide);
+        if (Camera.IsValid()) Camera->Clear();
+    }
     AdvanceStatus(DeltaSeconds);
     if (MarkMagic && HP && Now >= DetonateAt) DetonateMark();
     AdvanceStrikes();
     if (Gardener) UpdateOpponent(DeltaSeconds);
     else UpdatePulses(DeltaSeconds);
+    if (Gardener && FeedbackVfx.IsValid())
+    {
+        const bool bShow = HP > 0 && !bCinematic;
+        FeedbackVfx->SyncReceiverEffects(Gardener->Feet() + FVector::UpVector * 100.,
+            bShow && Status.ArmorLeft > 0., bShow && (Status.ThunderLeft > 0. || Status.FireLeft > 0.), bShow && MarkMagic != 0);
+    }
 }
 
 // Only prevent attacks passing through the practice stand. Preserve sideways motion,
@@ -227,14 +253,6 @@ void ANanamiTrainingTarget::AdvanceStrikes()
     const bool bHold = Action == TEXT("YellowHold");
     const FName Current = bHold ? Motion->GetCurrentActionSection() : Action;
     float Time = Active ? Motion->GetActionMontagePosition() : -1.f;
-    const bool bUltimate = Action == TEXT("Attack51") || Action == TEXT("Attack52");
-    const bool bHide = bUltimate && Time < (Action == TEXT("Attack51") ? 6.13f : 4.55f);
-    if (bCinematic != bHide)
-    {
-        bCinematic = bHide;
-        if (Gardener) Gardener->SetPresentationPaused(bHide);
-        if (Camera.IsValid()) Camera->Clear();
-    }
     if (Active != Instance || Current != Section)
     {
         Instance = Active;
@@ -300,7 +318,18 @@ void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32
         DetonateAt = GetWorld()->GetTimeSeconds() + .7;
     }
     ++Hits;
-    if (!bCinematic) PlayImpact(W, Index, Landed);
+    // Npc 92210 RollCharHeight 15000 is independent of the HitCase height.
+    if (Defense.IsValid())
+    {
+        const auto Kind = NanamiStrike::IsFireDamage(W.Magic) ? NanamiStrike::ERoll::Fire : NanamiStrike::ERoll::Electric;
+        Defense->Readout().Add(GetWorld()->GetTimeSeconds(), Kind, Landed, GetActorLocation() + FVector::UpVector * 150., true, !bCinematic);
+    }
+    if (!bCinematic)
+    {
+        PlayImpact(W, Index, Landed);
+        if (Gardener && FeedbackVfx.IsValid())
+            FeedbackVfx->PlayContact(W.Missile, Gardener->Feet(), ImpactForward);
+    }
     UE_LOG(LogTemp, Display, TEXT("STRIKE hit id=%lld skill=%d missile=%d frame=%d n=%d magic=%d rate=%d bonus=%d damage=%d hp=%d hits=%d sp=%d shred=%d armor=%d layers=%d burning=%d"),
         bResolvingMark ? MarkSource : Instance, W.Skill, W.Missile, Frame, Index, W.Magic, W.Ratio, Bonus, Landed, HP, Hits, Combat->GetUltimateSP(),
         Mods.Shred, Mods.Armor, BurnStacks, Status.Heat.IsBurning());
@@ -313,6 +342,8 @@ void ANanamiTrainingTarget::DetonateMark()
     TGuardValue<bool> Guard(bResolvingMark, true);
     const NanamiStrike::FWindow Pulse{130824, 13082405, MarkMagic, 0, 2, 0, 1, 2, 50, 0, 0, 0, 10000, 0, 30, 150, 15};
     MarkMagic = 0;
+    if (Gardener && FeedbackVfx.IsValid() && !bCinematic)
+        FeedbackVfx->PlayMarkBurst(Gardener->Feet() + FVector::UpVector * 100.);
     Contact(Pulse, 0, 1, GroundPose(*Attacker.Get()));
     const bool bInRange = FVector::DistSquared2D(Attacker->GetActorLocation(), GetActorLocation()) <=
         FMath::Square(400.f + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius());
@@ -396,6 +427,14 @@ void ANanamiTrainingTarget::ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordina
     TGuardValue<bool> Guard(bPeriodic, true);
     const int32 Landed = FMath::RoundToInt(UGameplayStatics::ApplyDamage(Receiver, Amount,
         Attacker->GetController(), Receiver, UDamageType::StaticClass()));
+    if (Defense.IsValid())
+    {
+        using NanamiStrike::ERoll;
+        const ERoll Kind = Magic == 200213 ? ERoll::BurnDamage : (NanamiStrike::IsFireDamage(Magic) ? ERoll::Fire : ERoll::Electric);
+        Defense->Readout().Add(GetWorld()->GetTimeSeconds(), Kind, Landed, GetActorLocation() + FVector::UpVector * 150., false, !bCinematic);
+    }
+    if (Landed > 0 && Magic != 200213 && Gardener && FeedbackVfx.IsValid() && !bCinematic)
+        FeedbackVfx->PlayContact(Form->IsFieldFire() ? 13083815 : 13083615, Gardener->Feet(), Attacker->GetActorForwardVector());
     UE_LOG(LogTemp, Display, TEXT("STATUS tick magic=%d n=%d rate=%d shred=%d armor=%d damage=%d hp=%d hits=%d sp=%d"),
         Magic, Ordinal, Ratio, Mods.Shred, Mods.Armor, Landed, HP, Hits, Combat->GetUltimateSP());
 }

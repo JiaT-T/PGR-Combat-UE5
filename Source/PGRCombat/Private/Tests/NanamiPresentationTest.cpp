@@ -29,8 +29,10 @@
 #include "InputCoreTypes.h"
 #include "InputKeyEventArgs.h"
 #include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInterface.h"
 #include "GameFramework/DamageType.h"
 #include "Training/NanamiDefenseComponent.h"
+#include "Characters/Nanami/Startrail/Presentation/NanamiLocalVfxComponent.h"
 #include "Training/GardenerOpponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
@@ -448,12 +450,16 @@ namespace NanamiPresentation
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .16f, nullptr, nullptr, nullptr);
                 CheckBars(39, 1, .14f);
+                Check(Hud->GetWidgetFromName(TEXT("DynamicProtector"))->IsVisible() &&
+                    !Hud->GetWidgetFromName(TEXT("HpLost"))->IsVisible(), TEXT("Shield-only hit affects only DynamicProtector"));
             });
             Shot(TEXT("absorbed"));
             Wait(.53);
             Do([this]() {
                 UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .46f, nullptr, nullptr, nullptr);
                 CheckBars(39, .68f, 0);
+                Check(Hud->GetWidgetFromName(TEXT("DynamicProtector"))->IsVisible() &&
+                    Hud->GetWidgetFromName(TEXT("HpLost"))->IsVisible(), TEXT("Breaking shield and overflow have independent transitions"));
             });
             Shot(TEXT("broken"));
             Wait(.19);
@@ -469,6 +475,8 @@ namespace NanamiPresentation
             Shot(TEXT("low"));
             Wait(.65);
             Do([this]() {
+                Check(!Hud->GetWidgetFromName(TEXT("DynamicProtector"))->IsVisible() &&
+                    !Hud->GetWidgetFromName(TEXT("HpLost"))->IsVisible(), TEXT("Loss layers expire after HpTransitionDuration"));
                 Combat->RestoreLife(Combat->GetMaxLife() * .54f);
                 CheckBars(39, .74f, 0);
             });
@@ -1057,6 +1065,41 @@ namespace NanamiPresentation
                 Garden()->GetContactCount()==0, TEXT("Both sides miss out of range")); });
         }
 
+        void CombatScreen()
+        {
+            GardenReady();
+            Shot(TEXT("baseline"));
+            Do([this]() {
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .04f, nullptr, nullptr, nullptr);
+                Check(Defense()->LastHurtAt() < 0., TEXT("Small hits stay below the hurt distortion threshold"));
+            });
+            // NormalMyself holds for 0.75 s. Allow another tick for removal at all frame rates.
+            Wait(.85);
+            GardenReady();
+            Do([this]() {
+                Check(Defense()->Readout().Numbers().IsEmpty(), TEXT("First incoming value expired before the next hit"));
+                UGameplayStatics::ApplyDamage(Pawn, Combat->GetMaxLife() * .74f, nullptr, nullptr, nullptr);
+                const auto Numbers = Defense()->Readout().Numbers();
+                Check(Defense()->LastHurtAt() >= 0. && Numbers.Num()==1 && Numbers[0].IsIncoming() &&
+                    !Defense()->Readout().Combo(Pawn->GetWorld()->GetTimeSeconds()), TEXT("One actual life loss without outgoing combo"));
+            });
+            Wait(.035);
+            Shot(TEXT("hurt"));
+            Wait(.21);
+            Shot(TEXT("low"));
+            Wait(.5);
+            Shot(TEXT("pulse"));
+            Wait(.5);
+            Do([this]() { Combat->RestoreLife(Combat->GetMaxLife()); });
+            Wait(.24);
+            Shot(TEXT("fade"));
+            Wait(.46);
+            Do([this]() {
+                Check(Defense()->Readout().Numbers().IsEmpty() && !Combat->IsReacting(), TEXT("Hurt text and reaction ended"));
+            });
+            Shot(TEXT("restored"));
+        }
+
         void GardenGuard()
         {
             GardenReady();
@@ -1067,9 +1110,75 @@ namespace NanamiPresentation
             Do([this]() { Check(Stock()->GetOrbState().Stars==1 && Combat->GetCurrentLife()==Combat->GetMaxLife() &&
                 !Combat->IsReacting(), TEXT("Incoming contact guarded before outgoing hit")); });
             Shot(TEXT("block"));
-            Wait(.38);
+            Wait(.09);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk40"))),
+                    TEXT("Confirmed guard uses the Atk40 effect"));
+                Check(Defense()->Readout().Numbers().FindByPredicate([](const auto& Roll) { return Roll.IsIncoming(); }) == nullptr,
+                    TEXT("No incoming HP number on a guard"));
+            });
+            Shot(TEXT("guard-effect"));
+            Wait(.29);
             Do([this]() { Check(Target()->GetLostHealth()>0 && Stock()->GetOrbState().Stars==1,
                 TEXT("Player counter retained and only one crystal")); });
+        }
+
+        void GardenRemoval()
+        {
+            GardenReady();
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Steps.Add([this]() { return Target()->GetHitCount()==1; });
+            Wait(.12);
+            Do([this]() {
+                Check(Defense()->Readout().Combo(Pawn->GetWorld()->GetTimeSeconds()) == 1 &&
+                    !Defense()->Readout().Numbers().IsEmpty(), TEXT("Live number and combo before removal"));
+                Key(EKeys::T,true); Key(EKeys::T,false);
+            });
+            Wait(.10);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!Target() && !Defense()->Readout().Combo(Pawn->GetWorld()->GetTimeSeconds()) &&
+                    Defense()->Readout().Numbers().IsEmpty() && (!Fx || !Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Warn"))),
+                    TEXT("Removal retires the live number, combo and pending mark"));
+            });
+            Shot(TEXT("removed"));
+            Wait(.85);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!Fx || !Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Hit")), TEXT("No delayed burst after removal"));
+            });
+        }
+
+        void GardenMark()
+        {
+            GardenReady();
+            Tap(EKeys::Two, TEXT("Attack21"));
+            Steps.Add([this]() { return Target()->GetHitCount()==1; });
+            Wait(.12);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Warn"))),
+                    TEXT("130818 warning follows a successful attack"));
+            });
+            Shot(TEXT("warning"));
+            Wait(.24);
+            Shot(TEXT("mark-middle"));
+            Steps.Add([this]() { return Target()->GetHitCount()==2; });
+            Wait(.11);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Hit")) &&
+                    !Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Warn"))), TEXT("190803 replaces warning at detonation"));
+                Check(!Combat->GetUltimateSP() && Defense()->Readout().Combo(Pawn->GetWorld()->GetTimeSeconds())==2,
+                    TEXT("Two hits from one orb and mark without basic attack credit"));
+            });
+            Shot(TEXT("burst"));
+            Wait(1.93);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(Fx && !Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoAtk4010Hit")), TEXT("Burst expired"));
+            });
         }
 
         void GardenDodge()
@@ -1081,6 +1190,14 @@ namespace NanamiPresentation
             Steps.Add([this]() { return Garden()->GetContactCount()==1; });
             Wait(.33);
             Shot(TEXT("matrix"));
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                const auto* Outline = Garden()->SourceOutline->GetMaterial(0);
+                float Width = 0.f;
+                Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxJixianshanbi")) &&
+                    Outline && Outline->GetScalarParameterValue(FMaterialParameterInfo(TEXT("XCharOutlineWidth")), Width) &&
+                    FMath::IsNearlyEqual(Width, .5f)), TEXT("Matrix grid and receiver outline after slow entry"));
+            });
             Do([this]() { Check(Defense()->MatrixRemaining()>2.f && Defense()->GetThreatRate()==.05f &&
                 Stock()->GetOrbState().bRedTriplePing && Combat->GetCurrentLife()==Combat->GetMaxLife(),
                 TEXT("Real contact triggered matrix")); });
@@ -1092,9 +1209,18 @@ namespace NanamiPresentation
                     TEXT("Enemy advances at five percent"));
                 return true;
             });
+            Shot(TEXT("matrix-hold"));
             GardenReady();
             Do([this]() { Check(Defense()->GetThreatRate()==1.f && Garden()->GetContactCount()==1,
                 TEXT("No retrigger across slow and resume")); });
+            Wait(.95);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                const auto* Outline = Garden()->SourceOutline->GetMaterial(0);
+                Check(!FApp::CanEverRender() || (Fx && !Fx->IsPlayingFeedback(TEXT("FxJixianshanbi")) &&
+                    Outline && Outline->GetFName()==TEXT("M_GardenerSourceOutline")), TEXT("Matrix and material restored"));
+            });
+            Shot(TEXT("matrix-end"));
         }
 
         void GardenAir()
@@ -1170,7 +1296,10 @@ namespace NanamiPresentation
                 TEXT("Live HP bar count"));
         }
 
-        void CinematicHUD()
+        void CinematicHUD() { CheckUltimateVisibility(false); }
+        void CinematicFeedback() { CheckUltimateVisibility(true); }
+
+        void CheckUltimateVisibility(bool bCompleteAxe)
         {
             GardenReady();
             Do([this]() { FindHud(); });
@@ -1187,25 +1316,95 @@ namespace NanamiPresentation
                 Do([this]() { CheckPlayerLayer(true); Combat->SetUltimateSP(Combat->GetUltimateSPCost()); });
                 Tap(EKeys::R, bAxe ? TEXT("Attack52") : TEXT("Attack51"));
                 Frame(1.8f, bAxe ? TEXT("axe-cinematic") : TEXT("sword-cinematic"));
-                Do([this, bAxe]() {
+                Do([this, bAxe, bCompleteAxe]() {
                     CheckPlayerLayer(false);
                     CheckEnemy(true);
+                    const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                    Check(Form->IsInUltimateCloseUp() && (!Fx || (!Fx->IsPlayingFeedback(TEXT("FxZhiyePodun")) &&
+                        !Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoBuffHit")))), TEXT("No world feedback over the close-up"));
                     const UWidget* Affix = Hud->GetWidgetFromName(TEXT("EnemyArmorAffix"));
                     Check(Affix && Affix->GetParent() == Hud->GetRootWidget() &&
                         Affix->IsVisible() == (Target()->GetStatus().ArmorLeft > 0.) &&
                         (bAxe || Affix->IsVisible()), TEXT("Enemy debuff remains live during the close-up"));
-                    if (bAxe) Motion->StopAction();
+                    if (bAxe && !bCompleteAxe) Motion->StopAction();
                 });
-                if (!bAxe)
+                if (!bAxe || bCompleteAxe)
                 {
-                    Frame(6.4f, TEXT("sword-recovery"));
-                    Do([this]() { CheckPlayerLayer(true); });
+                    Frame(bAxe ? 4.95f : 6.4f, bAxe ? TEXT("axe-field") : TEXT("sword-recovery"));
+                    Do([this, bAxe]() {
+                        CheckPlayerLayer(true);
+                        const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                        Check(Action() == (bAxe ? TEXT("Attack52") : TEXT("Attack51")) && !Form->IsInUltimateCloseUp() &&
+                            (!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxZhiyePodun")) &&
+                            Fx->IsPlayingFeedback(TEXT("FxR5YongyechaoBuffHit")))),
+                            TEXT("First field pulse and armor effect visible before montage end"));
+                    });
                 }
                 Idle();
                 Wait(.2);
                 Do([this]() { CheckPlayerLayer(true); CheckEnemy(true); });
             }
             Shot(TEXT("axe-restored"));
+        }
+
+        void AffixHUD()
+        {
+            GardenReady();
+            Do([this]() { FindHud(); });
+            Tap(EKeys::J, TEXT("Attack01"));
+            Idle();
+            Do([this]() {
+                auto* Enemy = Target();
+                Check(Enemy->GetStatus().ArmorLeft > 0. && !Enemy->GetStatus().Special.IsActive() &&
+                    !Enemy->ObserveArmorAffix(100087, true) && !Enemy->ObserveArmorAffix(130823, true),
+                    TEXT("Nanami armor and thunder reductions stay in the ordinary row"));
+                // Exercise an incoming buff notification. No test-only magic is granted to Nanami.
+                Check(Enemy->ObserveArmorAffix(106175, true), TEXT("Group 226 notification accepted"));
+            });
+            Wait(.18);
+            Do([this]() {
+                Check(AffixVisible(TEXT("EnemySpecialAffix")) && AffixVisible(TEXT("EnemySpecialBegin")) &&
+                    !AffixVisible(TEXT("EnemyArmorSlot")) && !AffixVisible(TEXT("EnemySpecialFade")) &&
+                    AffixVisible(TEXT("EnemyArmorAffix")), TEXT("Physical slot separate from the normal row"));
+            });
+            Shot(TEXT("physical-begin"));
+            Wait(1.13);
+            Do([this]() {
+                Check(AffixVisible(TEXT("EnemySpecialFade")) && !AffixVisible(TEXT("EnemySpecialBegin")),
+                    TEXT("LastBuffTimeTips triggers the exit emitter in the last second"));
+            });
+            Shot(TEXT("physical-fade"));
+            Do([this]() { Target()->ObserveArmorAffix(106175, true); });
+            Wait(.1);
+            Do([this]() {
+                Check(!AffixVisible(TEXT("EnemySpecialFade")) && AffixVisible(TEXT("EnemySpecialBegin")),
+                    TEXT("Refreshing the buff cancels the old fade"));
+            });
+            Wait(2.05);
+            Do([this]() {
+                Check(AffixVisible(TEXT("EnemyArmorSlot")) && !AffixVisible(TEXT("EnemySpecialAffix")) &&
+                    !AffixVisible(TEXT("EnemySpecialFade")), TEXT("Empty plate restored on expiry"));
+                Target()->ObserveArmorAffix(112443, true);
+            });
+            Wait(.2);
+            Do([this]() {
+                Check(AffixVisible(TEXT("EnemySpecialAffix")) && !AffixVisible(TEXT("EnemySpecialBegin")),
+                    TEXT("Second physical family has no opening emitter"));
+            });
+            Shot(TEXT("physical-extended"));
+            Do([this]() { Key(EKeys::Y,true); Key(EKeys::Y,false); });
+            GardenReady();
+            Wait(.4);
+            Do([this]() {
+                Check(!Target()->GetStatus().Special.IsActive() && AffixVisible(TEXT("EnemyArmorSlot")) &&
+                    !AffixVisible(TEXT("EnemySpecialAffix")), TEXT("Reset clears the special slot"));
+            });
+        }
+
+        bool AffixVisible(FName Name) const
+        {
+            const auto* Image = Hud->GetWidgetFromName(Name);
+            return Image && Image->IsVisible();
         }
 
         void EnemyHUD()
@@ -1224,7 +1423,9 @@ namespace NanamiPresentation
             Wait(.4);
             Do([this]() {
                 CheckEnemy(true);
-                Check(!Target()->GetLostHealth() && !Target()->GetStatus().ArmorLeft, TEXT("No stale HP or affix after Y"));
+                Check(!Target()->GetLostHealth() && !Target()->GetStatus().ArmorLeft &&
+                    !Defense()->Readout().Combo(Pawn->GetWorld()->GetTimeSeconds()) &&
+                    Defense()->Readout().Numbers().IsEmpty(), TEXT("No stale HP, affix or readout after Y"));
             });
             Shot(TEXT("reset"));
             Do([this]() { Key(EKeys::T,true); Key(EKeys::T,false); });
@@ -1251,7 +1452,18 @@ namespace NanamiPresentation
             });
             Do([this]() { FindHud(); CheckEnemy(false); });
             Shot(TEXT("dead"));
-            Wait(1.15);
+            Wait(.17);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(TEXT("FxMe1ArmorMd010091Death"))),
+                    TEXT("Death particles outlive the receiver mesh"));
+            });
+            Shot(TEXT("death-particles"));
+            Wait(.98);
+            Do([this]() {
+                const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                Check(!Fx || !Fx->IsPlayingFeedback(TEXT("FxMe1ArmorMd010091Death")), TEXT("Death effect retires before respawn"));
+            });
             Do([this]() { Check(Garden()->GetContactCount()==0 && Combat->GetCurrentLife()==Combat->GetMaxLife(),
                 TEXT("Dead attack cannot deliver damage")); });
             GardenReady();
@@ -1286,6 +1498,24 @@ namespace NanamiPresentation
             });
             Shot(TEXT("push"));
             Idle();
+        }
+
+        void ShieldReturn()
+        {
+            GardenReady();
+            Do([this]() { FindHud(); Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            Idle();
+            Do([this]() { Check(Axe() && Form->GetFormShield() > 0.f, TEXT("Entered axe with protector")); });
+            Tap(EKeys::Three, TEXT("YellowAxeToSword"));
+            Steps.Add([this]() { return !Axe(); });
+            Wait(.1);
+            Do([this]() {
+                Check(!Form->GetFormShield() && !Hud->GetWidgetFromName(TEXT("DynamicProtector"))->IsVisible() &&
+                    !Hud->GetWidgetFromName(TEXT("HpLost"))->IsVisible() &&
+                    !Defense()->Readout().Numbers().FindByPredicate([](const auto& Roll) { return Roll.IsIncoming(); }),
+                    TEXT("Removing protector by form change is not a damaging break"));
+            });
         }
 
         void GardenShield()
@@ -1816,15 +2046,21 @@ namespace NanamiPresentation
 
 NANAMI_SHOW_CASE(GardenReceive)
 NANAMI_SHOW_CASE(GardenInterrupt)
+NANAMI_SHOW_CASE(CombatScreen)
 NANAMI_SHOW_CASE(GardenGuard)
 NANAMI_SHOW_CASE(GardenDodge)
+NANAMI_SHOW_CASE(GardenMark)
+NANAMI_SHOW_CASE(GardenRemoval)
 NANAMI_SHOW_CASE(GardenAir)
 NANAMI_SHOW_CASE(GardenSmash)
 NANAMI_SHOW_CASE(EnemyHUD)
+NANAMI_SHOW_CASE(AffixHUD)
 NANAMI_SHOW_CASE(CinematicHUD)
+NANAMI_SHOW_CASE(CinematicFeedback)
 NANAMI_SHOW_CASE(GardenDeath)
 NANAMI_SHOW_CASE(GardenRecoil)
 NANAMI_SHOW_CASE(GardenShield)
+NANAMI_SHOW_CASE(ShieldReturn)
 NANAMI_SHOW_CASE(GardenAuto)
 NANAMI_SHOW_CASE(GardenPursuit)
 NANAMI_SHOW_CASE(GardenRush)
