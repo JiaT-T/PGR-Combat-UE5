@@ -9,6 +9,14 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 
+namespace
+{
+    // CPD 0..7 are the face axes. Index 12 belongs to the equipped shield.
+    constexpr int32 ShieldChargeIndex = 12;
+    constexpr int32 CloseUpBloomIndex = 13;
+    constexpr int32 SwordFillIndex = 14;
+}
+
 void ATrainingHUD::LoadOriginalUltimateFinish()
 {
     if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
@@ -63,6 +71,7 @@ void ATrainingHUD::RestoreUltimateBlade()
 {
     if (auto* Mesh = BladeMesh.Get())
     {
+        Mesh->SetCustomPrimitiveDataFloat(ShieldChargeIndex, 0.f);
         for (const auto& Prior : SavedBladeOverlays)
         {
             if (Mesh->GetOverlayMaterial(true, Prior.Key) == BladeLight)
@@ -100,6 +109,16 @@ void ATrainingHUD::UpdateUltimateBlade(FName Action, float Time, USkeletalMeshCo
         UE_LOG(LogTemp, Verbose, TEXT("PGR_ULT_BLADE 13083705 start=%.4f slots=%d"), Time, SavedBladeOverlays.Num());
     }
 
+    // Visual approximation for the two bright stars and the rim of the powered
+    // shield. Only follow the active Attack51 weapon clip, never the camera.
+    static const bool bDisableShield = FParse::Param(FCommandLine::Get(), TEXT("PGRNoChargedShield"));
+    if (!bDisableShield && !SavedBladeOverlays.IsEmpty())
+    {
+        const float Charge = FMath::SmoothStep(0.f, .20f, Age)
+            * (1.f - FMath::SmoothStep(FadeIn, FadeIn + Hold, Age));
+        Mesh->SetCustomPrimitiveDataFloat(ShieldChargeIndex, Charge);
+    }
+
     // Unity _MaskTex_ST.w. Key slopes are per normalized second. CubicInterp
     // takes tangents in the segment's local parameter, so scale by its span.
     const float U = FMath::Min(Age / FadeIn, 1.f);
@@ -111,10 +130,44 @@ void ATrainingHUD::UpdateUltimateBlade(FName Action, float Time, USkeletalMeshCo
     BladeLight->SetScalarParameterValue(TEXT("MaskOffsetW"), Offset);
 }
 
+void ATrainingHUD::UpdateHeadLighting(USkeletalMeshComponent* Mesh, float Reduction, float SwordFill)
+{
+    const bool bActive = Reduction > 0.f || SwordFill > 0.f;
+    if (USkeletalMeshComponent* Previous = HeadLightingMesh.Get())
+    {
+        if (Previous != Mesh || !bActive)
+        {
+            Previous->SetCustomPrimitiveDataFloat(CloseUpBloomIndex, 0.f);
+            Previous->SetCustomPrimitiveDataFloat(SwordFillIndex, 0.f);
+            HeadLightingMesh.Reset();
+        }
+    }
+    if (Mesh && bActive)
+    {
+        HeadLightingMesh = Mesh;
+        Mesh->SetCustomPrimitiveDataFloat(CloseUpBloomIndex, Reduction);
+        Mesh->SetCustomPrimitiveDataFloat(SwordFillIndex, SwordFill);
+    }
+}
+
 void ATrainingHUD::UpdateOriginalUltimateFinish(FName Action, float Time, USkeletalMeshComponent* Mesh)
 {
     if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableOriginalUltimateFinish"))) return;
     UpdateUltimateBlade(Action, Time, Mesh);
+    // The Attack52 head atlas already contributes a bright foreground halo.
+    // Fade only the underlying head materials over the close-up. Timings and
+    // reduction are a visual fit; the source has no confirmed scalar for this.
+    static const bool bFullHeadBloom = FParse::Param(FCommandLine::Get(), TEXT("PGRFullHeadBloom"));
+    const float HeadReduction = !bFullHeadBloom && Action == TEXT("Attack52")
+        ? .9f * FMath::SmoothStep(.80f, 1.04f, Time) * (1.f - FMath::SmoothStep(1.78f, 2.f, Time))
+        : 0.f;
+    // Visual fit for the Attack51 cut to the face. Only the hair and skin
+    // materials read this factor. Their highlight terms and Exb weights stay intact.
+    static const bool bDisableFill = FParse::Param(FCommandLine::Get(), TEXT("PGRNoSwordFill"));
+    const float SwordFill = !bDisableFill && Action == TEXT("Attack51")
+        ? FMath::SmoothStep(3.68f, 3.84f, Time) * (1.f - FMath::SmoothStep(4.22f, 4.40f, Time))
+        : 0.f;
+    UpdateHeadLighting(Mesh, HeadReduction, SwordFill);
     if (!UltimateColorVolume && GetWorld() && !UltimateFinishClips.IsEmpty())
     {
         if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/M_OriginalUltimateColor.M_OriginalUltimateColor")))

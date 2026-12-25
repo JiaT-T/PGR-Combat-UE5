@@ -3,6 +3,7 @@
 #include "Components/ActorComponent.h"
 #include "NanamiFaceLightingComponent.generated.h"
 
+class UCombatComponent;
 class USkeletalMeshComponent;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
@@ -21,6 +22,8 @@ protected:
 
 private:
     void UpdateFaceAxes();
+    bool UpdateUltimateLight(USkeletalMeshComponent& Mesh, const FVector& HeadPivot);
+    void SetUltimateLight(USkeletalMeshComponent& Mesh, const FVector& Direction);
     void CreateFringeLayers(USkeletalMeshComponent& Mesh);
 
     UPROPERTY()
@@ -40,6 +43,9 @@ private:
     FName EyeCloseCurves[11];
 
     TWeakObjectPtr<USkeletalMeshComponent> RenderMesh;
+    TWeakObjectPtr<UCombatComponent> Combat;
+    int64 LightInstance = 0;
+    FQuat LightHeading = FQuat::Identity;
     FDelegateHandle PoseHandle;
     int32 HeadIndex = INDEX_NONE;
 };

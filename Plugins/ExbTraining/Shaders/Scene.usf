@@ -6,8 +6,7 @@ Texture2D Translucency;
 float4 LayerRect;
 Texture2D EffectWeights;
 float4 EffectRect;
-float3 BodyMin;
-float3 BodyMax;
+Texture2D CharacterWeights;
 int DynamicMask;
 Texture2D SceneInput;
 Texture2D Grid;
@@ -44,16 +43,12 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
     bool structures = all(world.xy>=float2(-4486,-2540)) && all(world.xy<=float2(7221,9095));
     bool sky = z <= 0 || (!deck && !structures);
     float w = sky ? .2 : 0;
-    float body = 0;
-    if ((DynamicMask & 1) && !sky && !deck && all(world>=BodyMin) && all(world<=BodyMax))
-    {
-        // Armour .04, skin/hair/blade .06 in the matching material records.
-        // Keep dark outlines out. Allow a stronger shoulder on gold trim only.
-        float peak = max(scene.r,max(scene.g,scene.b));
-        float gold = smoothstep(.10,.56,scene.r-scene.b)*smoothstep(.08,.45,scene.g);
-        body = smoothstep(.12,.36,peak) * (.038 + .012*smoothstep(.4,1.,peak) + .085*gold);
-        w = body;
-    }
+    // Same scene-depth texel as the geometry pass, including dynamic resolution.
+    float3 character = 0;
+    if (DynamicMask & 1)
+        character = CharacterWeights.Load(int3(sv, 0)).rgb;
+    float body = character.r;
+    w = body + (1 - saturate(character.g)) * w;
     float transmission = 1;
     // Corresponds to the two scene-only translucent draws. The source red
     // channel is the weight over transparent black, green is the measured opacity.
@@ -105,7 +100,7 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
         {
             // Remove the known coverage from the combined transmission before
             // estimating any residual glow. Overdraw must not brighten a pixel twice.
-            float remainder = transmission * (1 - tracedCoverage);
+            float remainder = transmission * (1 - tracedCoverage) * (1 - saturate(character.b));
             float extra = remainder > .04 ? saturate(1-layer.a/remainder) : 0;
             float3 radiance = max(0,layer.rgb*View.OneOverPreExposure);
             float energy = max(radiance.r,max(radiance.g,radiance.b));
@@ -121,6 +116,7 @@ float4 PackPS(float4 Position : SV_Position) : SV_Target0
     }
     w = effect.r + (1 - tracedCoverage) * w;
     fx = effect.r + (1 - tracedCoverage) * fx;
+    if (Mode == 11) return float4(character, 1);
     if (Mode == 10) return float4(effect.r, tracedCoverage, 0, 1);
     if (Mode == 8) return float4(body*5,fx,sky ? .2 : 0,1);
     if (Mode == 9) return float4(coverage.xxx,1);

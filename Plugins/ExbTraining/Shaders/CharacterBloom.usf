@@ -1,0 +1,42 @@
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Generated/Material.ush"
+#include "/Engine/Generated/VertexFactory.ush"
+
+struct FCharacterPayload
+{
+    FVertexFactoryInterpolantsVSToPS Factory;
+    INVARIANT_OUTPUT float4 Position : SV_Position;
+};
+
+#if VERTEXSHADER
+void CharacterVS(FVertexFactoryInput Input, out FCharacterPayload Out)
+{
+    ResolvedView = ResolveView();
+    FVertexFactoryIntermediates VF = GetVertexFactoryIntermediates(Input);
+    float4 World = VertexFactoryGetWorldPosition(Input, VF);
+    FMaterialVertexParameters Params = GetMaterialVertexParameters(
+        Input, VF, World.xyz, VertexFactoryGetTangentToLocal(Input, VF));
+    Out.Factory = VertexFactoryGetInterpolantsVSToPS(Input, VF, Params);
+    World.xyz += GetMaterialWorldPositionOffset(Params);
+    ApplyMaterialFirstPersonTransform(Params, World.xyz);
+    // Match the depth prepass exactly. Reassociation here breaks CF_Equal on skinned triangles.
+    Out.Position = INVARIANT(mul(VertexFactoryGetRasterizedWorldPosition(Input, VF, World), ResolvedView.TranslatedWorldToClip));
+}
+#elif PIXELSHADER
+void CharacterPS(FCharacterPayload In OPTIONAL_IsFrontFace, out float4 Result : SV_Target0)
+{
+    ResolvedView = ResolveView();
+    FMaterialPixelParameters Params = GetMaterialPixelParameters(In.Factory, In.Position);
+    FPixelMaterialInputs Inputs;
+    CalcMaterialParameters(Params, Inputs, In.Position, bIsFrontFace);
+    GetMaterialCoverageAndClipping(Params, Inputs);
+    float Weight = max(0.0, GetExbCharacterBloom0(Params));
+    // R: per-material bloom, G: all character coverage, B: translucent coverage only.
+    // A only drives fixed function blending. It is never reused for scene opacity.
+#if MATERIALBLENDING_TRANSLUCENT
+    Result = float4(Weight, 1, 1, saturate(GetMaterialOpacity(Inputs)));
+#else
+    Result = float4(Weight, 1, 0, 1);
+#endif
+}
+#endif

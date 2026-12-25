@@ -13,6 +13,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/Character.h"
+#include "Async/ParallelFor.h"
 #include "ImageUtils.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
@@ -50,6 +51,7 @@ void ATrainingHUD::BeginPlay()
 void ATrainingHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
     ClearUltimateSpeedBackground();
+    UpdateHeadLighting();
     if (UltimateSpeedVolume) UltimateSpeedVolume->Destroy();
     if (CombatScreenVolume) CombatScreenVolume->Destroy();
     if (OriginalRadialVolume) OriginalRadialVolume->Destroy();
@@ -79,6 +81,66 @@ namespace
 {
     constexpr int32 ScreenGrid = 4;
     constexpr int32 FramesPerAtlas = ScreenGrid * ScreenGrid;
+
+    // Decode once, on the existing atlas load path. The captured flare is
+    // premultiplied but also has additive light in pixels with almost no alpha.
+    // In the SDR canvas this clips against bright skin. Use its green channel
+    // for coverage, preserving the warmer red fringe and the blue-white peaks.
+    UTexture2D* LoadAxeEyeAtlas(const FString& Path, int32 Page)
+    {
+        FImage Image;
+        if (!FImageUtils::LoadImage(*Path, Image)) return nullptr;
+        if (Image.Format != ERawImageFormat::BGRA8 || Image.GammaSpace != EGammaSpace::sRGB
+            || Image.SizeX % ScreenGrid || Image.SizeY % ScreenGrid)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("Unexpected eye atlas format %s"), *Path);
+            return FImageUtils::CreateTexture2DFromImage(Image);
+        }
+
+        const double Begin = FPlatformTime::Seconds();
+        const int32 Width = Image.SizeX / ScreenGrid;
+        const int32 Height = Image.SizeY / ScreenGrid;
+        FColor* Pixels = Image.AsBGRA8().GetData();
+        ParallelFor(Image.SizeY, [&](int32 Y)
+        {
+            FColor* Row = Pixels + Y * Image.SizeX;
+            for (int32 AtlasColumn = 0; AtlasColumn < ScreenGrid; ++AtlasColumn)
+            {
+                const int32 Cell = Page * FramesPerAtlas + (Y / Height) * ScreenGrid + AtlasColumn;
+                // Fit the rise of the 60 Hz capture. Fade both premultiplied
+                // colour and coverage so the first frames cannot darken the eye.
+                // The continuous streak builds before the local glow. Measure
+                // its extent in the captured scanline, independently per tile.
+                int32 Sum = 0;
+                constexpr int32 Step = 8;
+                for (int32 X = 0; X < Width; X += Step)
+                    Sum += Row[AtlasColumn * Width + X].G;
+                const float Mean = float(Sum) / FMath::DivideAndRoundUp(Width, Step);
+                const float Streak = FMath::SmoothStep(12.f, 46.f, Mean);
+                const float Age = float(Cell);
+                const float Fade = FMath::Lerp(FMath::SmoothStep(2.3f, 7.f, Age),
+                    FMath::SmoothStep(0.f, 3.5f, Age), Streak)
+                    * (1.f - .45f * FMath::SmoothStep(11.5f, 17.5f, Age));
+                const auto Encode = [Fade](float Value)
+                {
+                    return uint8(FMath::RoundToInt(255.f * Fade * FMath::Clamp(Value, 0.f, 1.f)));
+                };
+                for (int32 X = AtlasColumn * Width; X < (AtlasColumn + 1) * Width; ++X)
+                {
+                    FColor& P = Row[X];
+                    if (P == FColor::Transparent) continue;
+                    const float G = P.G / 255.f;
+                    const float T = FMath::Square(1.f - G);
+                    const float Cover = 1.f - T * T * FMath::Lerp(1.f, T, Streak);
+                    P = FColor(Encode(.98f * Cover + .60f * (P.R / 255.f - G)),
+                        Encode(.905f * Cover + .054f * G), Encode(.698f * Cover + .27f * (P.B / 255.f)),
+                        Encode(FMath::Max(P.A / 255.f, .93f * Cover)));
+                }
+            }
+        });
+        UE_LOG(LogTemp, Verbose, TEXT("Axe eye atlas %d conversion %.3f ms"), Page, (FPlatformTime::Seconds() - Begin) * 1000.);
+        return FImageUtils::CreateTexture2DFromImage(Image);
+    }
 
     // Native-resolution title renders use the same source clock as the screen clips.
     // Axe packs the central 2000x900 of 3200x1440. Sword stops before the final flash.
@@ -147,11 +209,22 @@ void ATrainingHUD::LoadUltimateScreenClips()
             }
             if (Clip.End > Clip.Start && Clip.First >= 0 && Clip.Count > 0 && Clip.Count <= 180)
             {
+                static const bool bFullEyeFlash = FParse::Param(FCommandLine::Get(), TEXT("PGRFullEyeFlash"));
+                const bool bFitEye = !bFullEyeFlash && Clip.bPremultiplied && Action == TEXT("Attack52")
+                    && Clip.Base == TEXT("head") && FMath::IsNearlyEqual(Clip.SampleRate, 60.f);
+                if (bFitEye)
+                {
+                    // Local to this overlay. Preserve the combat, camera and montage clocks.
+                    const float Delay = 3.f / Clip.SampleRate;
+                    Clip.Start += Delay;
+                    Clip.End += Delay;
+                }
                 for (int32 Index = 0; Index < FMath::DivideAndRoundUp(Clip.Count, FramesPerAtlas); ++Index)
                 {
                     const FString Name = FString::Printf(TEXT("%s-%d.png"), *Clip.Base, Index);
                     if (UltimateScreenTextures.Contains(Name)) continue;
-                    UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(FPaths::Combine(UltimateScreenDirectory(), Name));
+                    const FString Path = FPaths::Combine(UltimateScreenDirectory(), Name);
+                    UTexture2D* Texture = bFitEye ? LoadAxeEyeAtlas(Path, Index) : FImageUtils::ImportFileAsTexture2D(Path);
                     if (Texture)
                     {
                         Texture->AddressX = TA_Clamp;
@@ -299,6 +372,7 @@ void ATrainingHUD::SetOriginalRadial(FName Action, float Time)
 void ATrainingHUD::ClearUltimateScreenState()
 {
     ClearUltimateSpeedBackground();
+    UpdateHeadLighting();
     if (OriginalRadialVolume) OriginalRadialVolume->BlendWeight = 0.f;
     if (UltimateColorVolume) UltimateColorVolume->BlendWeight = 0.f;
     ActiveOriginalRadial.Reset();

@@ -96,6 +96,8 @@ private:
     void RestoreOriginalUltimateOutline();
     void UpdateUltimateBlade(FName Action, float Time, USkeletalMeshComponent* Mesh);
     void RestoreUltimateBlade();
+    void UpdateHeadLighting(USkeletalMeshComponent* Mesh = nullptr, float Reduction = 0.f, float SwordFill = 0.f);
+    TWeakObjectPtr<USkeletalMeshComponent> HeadLightingMesh;
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> BladeLight;
     UPROPERTY(Transient)

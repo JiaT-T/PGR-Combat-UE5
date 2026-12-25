@@ -1,21 +1,10 @@
+#include "CharacterBloomPass.h"
 #include "TrainingBloomPass.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
-#include "Components/SkeletalMeshComponent.h"
-#include "Engine/StaticMeshActor.h"
-#include "Components/StaticMeshComponent.h"
-#include "Materials/MaterialInterface.h"
-#include "Camera/CameraTypes.h"
-#include "Engine/GameViewportClient.h"
-#include "Engine/Texture2D.h"
-#include "Engine/World.h"
-#include "GameFramework/PlayerController.h"
 #include "GameFramework/Character.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
-#include "TrainingBloomPass.h"
-#include "EngineUtils.h"
-#include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
@@ -69,7 +58,7 @@ static FScreenPassTexture RecordLayers(FRDGBuilder& Graph, const FSceneView& Vie
 
 static TAutoConsoleVariable<int32> PassMode(TEXT("pgr.ExbView"), 1,
     TEXT("0 stock + original lookup, 1 composite, 2 scene weight, 3 threshold, 4 halo, ")
-    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR, 8 dynamic sources (pawn/FX/sky), 9 coverage, 10 material weight and coverage"));
+    TEXT("5 zero weight, 6 no lookup, 7 linear scene to SDR, 8 dynamic sources (pawn/FX/sky), 9 coverage, 10 FX weight and coverage, 11 character weight and coverage"));
 
 class FExbPackPS final : public FGlobalShader
 {
@@ -88,8 +77,7 @@ class FExbPackPS final : public FGlobalShader
         SHADER_PARAMETER(FVector4f, LayerRect)
         SHADER_PARAMETER_RDG_TEXTURE(Texture2D, EffectWeights)
         SHADER_PARAMETER(FVector4f, EffectRect)
-        SHADER_PARAMETER(FVector3f, BodyMin)
-        SHADER_PARAMETER(FVector3f, BodyMax)
+        SHADER_PARAMETER_RDG_TEXTURE(Texture2D, CharacterWeights)
         SHADER_PARAMETER(int32, DynamicMask)
         SHADER_PARAMETER(FVector3f, Eye)
         SHADER_PARAMETER(FVector2f, InvSize)
@@ -116,8 +104,7 @@ IMPLEMENT_GLOBAL_SHADER(FExbDisplayPS, "/ExbTraining/Scene.usf", "DisplayPS", SF
 struct FState
 {
     FTextureRHIRef Grid, Mask, Table, CoreW, VeilW;
-    FVector3f BodyMin = FVector3f::ZeroVector;
-    FVector3f BodyMax = FVector3f::ZeroVector;
+    FPrimitiveComponentId Character;
     int32 MaskBits = 0;
     int32 Mode = 0;
 };
@@ -141,9 +128,9 @@ static FScreenPassTexture Draw(FRDGBuilder& Graph, const FSceneView& View,
     P->View = View.ViewUniformBuffer;
     P->SceneInput = Scene.TextureSRV;
     P->SceneZ = Depth;
-    P->BodyMin = State.BodyMin;
-    P->BodyMax = State.BodyMax;
-    P->DynamicMask = State.MaskBits;
+    FRDGTextureRef Weights = (State.MaskBits & 1) ? DrawCharacterWeights(Graph, View, Depth, State.Character) : nullptr;
+    P->CharacterWeights = Weights ? Weights : Scene.TextureSRV->Desc.Texture;
+    P->DynamicMask = Weights ? State.MaskBits : State.MaskBits & ~1;
     const auto* Layers = Graph.Blackboard.Get<FExbTranslucency>();
     const auto* Layer = Layers ? Layers->ByView.Find(&View) : nullptr;
     P->Translucency = Layer ? Layer->TextureSRV : Scene.TextureSRV;
@@ -296,7 +283,7 @@ public:
         auto* Viewport = Client ? Client->Viewport : nullptr;
         const int32 Mode = PassMode.GetValueOnGameThread();
         if (!Viewport || Viewport->GetDisplayOutputFormat() != EDisplayOutputFormat::SDR_sRGB ||
-            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 10 ||
+            !Player || Player->GetWorld() != ActiveWorld || Mode < 1 || Mode > 11 ||
             !CoreW.IsValid() || !CoreW->GetResource() || !CoreW->TextureReference.TextureReferenceRHI ||
             !VeilW.IsValid() || !VeilW->GetResource() || !VeilW->TextureReference.TextureReferenceRHI ||
             !Grid.IsValid() || !Mask.IsValid() || !Table.IsValid() ||
@@ -337,32 +324,12 @@ public:
         if (Current)
         {
             State.MaskBits = DynamicWeights.GetValueOnGameThread() & 3;
-            // Restrict the opaque approximation to the visible skeletal components.
-            // Do not use the actor bounds: they can include map-sized procedural VFX.
             const auto* PC = GetWorld()->GetFirstPlayerController();
-            const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
-            if (Pawn && !Pawn->IsHidden() && (State.MaskBits & 1))
+            const auto* Character = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+            if (Character && !Character->IsHidden() && Character->GetMesh() &&
+                Character->GetMesh()->IsVisible() && Character->GetMesh()->bRenderInMainPass)
             {
-                FBox Bounds(ForceInit);
-                TInlineComponentArray<USkeletalMeshComponent*> Meshes(Pawn);
-                for (const auto* Mesh : Meshes)
-                {
-                    if (Mesh->IsVisible() && !Mesh->bHiddenInGame && Mesh->bRenderInMainPass &&
-                        Mesh->IsRegistered() && Mesh->GetSkeletalMeshAsset())
-                        Bounds += Mesh->Bounds.GetBox();
-                }
-                // Imported skinned bounds can include motion tracks from the full clip.
-                // Cap the region around the current root so background blocks cannot glow.
-                if (Bounds.IsValid)
-                {
-                    const FVector Extent(300.,300.,360.);
-                    Bounds = Bounds.Overlap(FBox::BuildAABB(Pawn->GetActorLocation(), Extent));
-                }
-                if (Bounds.IsValid)
-                {
-                    State.BodyMin = FVector3f(Bounds.Min);
-                    State.BodyMax = FVector3f(Bounds.Max);
-                }
+                State.Character = Character->GetMesh()->GetPrimitiveSceneId();
             }
             State.Grid = Grid->TextureReference.TextureReferenceRHI;
             State.Mask = Mask->TextureReference.TextureReferenceRHI;
