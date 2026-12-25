@@ -65,6 +65,10 @@ namespace NanamiStrike
     {
         void Defense(double SlowUntil, double MatrixUntil);
         void Slow(double From, double To, double Scale);
+        void DiscardThrough(double Time)
+        {
+            Spans.RemoveAll([Time](const FSpan& Span) { return Span.End <= Time + UE_SMALL_NUMBER; });
+        }
         double Seconds(double From, double To) const;
         double RateAt(double Time) const;
 

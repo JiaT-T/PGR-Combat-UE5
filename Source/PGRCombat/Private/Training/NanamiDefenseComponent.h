@@ -2,10 +2,10 @@
 
 #include "CoreMinimal.h"
 #include "Combat/NanamiReadout.h"
+#include "Combat/NanamiStatus.h"
 #include "Components/ActorComponent.h"
 #include "NanamiDefenseComponent.generated.h"
 
-namespace NanamiStrike { struct FReceiverClock; }
 class ACharacter;
 class AGardenerOpponent;
 class UAnimMontage;
@@ -29,7 +29,7 @@ public:
     bool EmitsGuardPulse(int64 Id) const { return Id != 0 && Id == GuardPulseInstance; }
     void ReceiveImpact(float Lost, float PriorShield, AGardenerOpponent* Enemy, bool bArmored);
     void EnterMatrix();
-    void HitStop(double Seconds);
+    void HitStop(float Rate, int32 Frames);
     NanamiStrike::FReadout& Readout() { return Feedback; }
     const NanamiStrike::FReadout& Readout() const { return Feedback; }
     void ApplyReceiverTime(NanamiStrike::FReceiverClock& Clock) const;
@@ -59,7 +59,9 @@ private:
     void RestoreWeapons();
     TArray<FIntPoint> HiddenWeapons;
     void ImpactPause();
-    void UpdatePause(double Now);
+    void UpdatePause(double Now, double Delta = 0.);
+    void BeforeMovement(UWorld* World, ELevelTick TickType, float Delta);
+    FDelegateHandle PauseTick;
 
     UPROPERTY() TObjectPtr<ACharacter> Player;
     UPROPERTY() TObjectPtr<UCombatComponent> Combat;
@@ -79,9 +81,10 @@ private:
     int32 PausedInstance = INDEX_NONE;
     int64 PausedAction = 0;
     double OpeningEnd = -1.;
-    double HitEnd = -1.;
+    NanamiStrike::FReceiverClock HitClock;
     float RateBeforePause = 1.f;
     float AppliedRate = 1.f;
+    bool bContactPaused = false;
     bool bDefeated = false;
     FVector PushDirection = FVector::ZeroVector;
     float PushAge = 0.f, PushSeconds = 0.f, PushSpeed = 0.f, PushAccel = 0.f;

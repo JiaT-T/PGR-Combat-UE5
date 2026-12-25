@@ -87,28 +87,54 @@ float UNanamiDefenseComponent::MatrixRemaining() const
     return float(FMath::Max(0., MatrixUntil - GetWorld()->GetTimeSeconds()));
 }
 
+void UNanamiDefenseComponent::BeforeMovement(UWorld* World, ELevelTick TickType, float Delta)
+{
+    if (World == GetWorld() && Delta > 0.f && TickType != LEVELTICK_TimeOnly)
+        UpdatePause(World->GetTimeSeconds(), Delta);
+}
+
 void UNanamiDefenseComponent::ReleasePause()
 {
+    if (PauseTick.IsValid())
+    {
+        FWorldDelegates::OnWorldPreActorTick.Remove(PauseTick);
+        PauseTick.Reset();
+    }
     if (PausedInstance != INDEX_NONE)
     {
         auto* Anim = IsValid(Player) && Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr;
         if (auto* Instance = Anim ? Anim->GetMontageInstanceForID(PausedInstance) : nullptr)
+        {
             if (FMath::IsNearlyEqual(Instance->GetPlayRate(), AppliedRate))
+            {
                 Instance->SetPlayRate(RateBeforePause);
+                if (bContactPaused && Instance->IsActive()) Instance->SetPlaying(true);
+            }
+        }
+        bContactPaused = false;
     }
     PausedInstance = INDEX_NONE;
     PausedAction = 0;
-    OpeningEnd = HitEnd = -1.;
+    OpeningEnd = -1.;
+    HitClock = {};
 }
 
-void UNanamiDefenseComponent::UpdatePause(double Now)
+void UNanamiDefenseComponent::UpdatePause(double Now, double Delta)
 {
     // A single rate owner for all targets. Never multiply a contact stop by
     // the opening slow, and never restore an old rate onto a replacement clip.
     const int64 Action = Combat->GetActiveInstanceId();
     auto* Anim = Player->GetMesh()->GetAnimInstance();
     auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
-    if (!Action || !Instance || (Now + UE_SMALL_NUMBER >= OpeningEnd && Now + UE_SMALL_NUMBER >= HitEnd) ||
+    // Resolve partial end frames without rounding a 50 ms stop up to two
+    // whole display frames at 30 fps. Matrix and contact never multiply.
+    auto Clock = HitClock;
+    if (OpeningEnd > 0.) Clock.Slow(OpeningEnd - .2, OpeningEnd, .1);
+    const double Rate = Delta > UE_SMALL_NUMBER
+        ? Clock.Seconds(Now - Delta, Now) / Delta : Clock.RateAt(Now);
+    HitClock.DiscardThrough(Now);
+    if (!Action || !Instance || (!Instance->IsPlaying() && !bContactPaused) ||
+        (Rate >= 1. - UE_SMALL_NUMBER && Clock.RateAt(Now) >= 1.) ||
         (PausedInstance != INDEX_NONE && (PausedAction != Action || PausedInstance != Instance->GetInstanceID() ||
         !FMath::IsNearlyEqual(Instance->GetPlayRate(), AppliedRate))))
     {
@@ -117,19 +143,30 @@ void UNanamiDefenseComponent::UpdatePause(double Now)
     }
     if (PausedInstance == INDEX_NONE)
     {
+        // CharacterMovement can consume root motion before a normal component
+        // tick. Set the rate before either that path or the mesh advances.
+        PauseTick = FWorldDelegates::OnWorldPreActorTick.AddUObject(this, &ThisClass::BeforeMovement);
         RateBeforePause = Instance->GetPlayRate();
         PausedInstance = Instance->GetInstanceID();
         PausedAction = Action;
     }
-    AppliedRate = RateBeforePause * (Now + UE_SMALL_NUMBER < OpeningEnd ? .1f : .12f);
+    // Zero play rate leaves unconsumed substep time in UE. Pause the
+    // instance instead so a fractional resume cannot replay frozen frames.
+    const bool bFreeze = Rate <= UE_SMALL_NUMBER;
+    if (bFreeze != bContactPaused)
+    {
+        Instance->SetPlaying(!bFreeze);
+        bContactPaused = bFreeze;
+    }
+    AppliedRate = RateBeforePause * float(FMath::Clamp(Rate, 0., 1.));
     Instance->SetPlayRate(AppliedRate);
 }
 
-void UNanamiDefenseComponent::HitStop(double Seconds)
+void UNanamiDefenseComponent::HitStop(float Rate, int32 Frames)
 {
     if (PausedAction != Combat->GetActiveInstanceId()) ReleasePause();
     const double Now = GetWorld()->GetTimeSeconds();
-    HitEnd = FMath::Max(HitEnd, Now + Seconds);
+    HitClock.Slow(Now, Now + Frames / 20., Rate);
     UpdatePause(Now);
 }
 
@@ -334,7 +371,6 @@ void UNanamiDefenseComponent::TickComponent(float DeltaTime, ELevelTick Type, FA
     Super::TickComponent(DeltaTime, Type, Fn);
     const double Now = GetWorld()->GetTimeSeconds();
     Feedback.Expire(Now);
-    if (PausedInstance != INDEX_NONE) UpdatePause(Now);
     if (PushAge < PushSeconds)
     {
         const auto At = [&](float Time) { return GardenerCombat::Travel(PushSpeed, PushAccel, PushSeconds, Time); };

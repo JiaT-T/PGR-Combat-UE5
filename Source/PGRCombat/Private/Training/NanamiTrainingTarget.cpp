@@ -146,7 +146,8 @@ void ANanamiTrainingTarget::Place(ACharacter& Player)
     MarkSource = 0;
     DetonateAt = -1.;
     Hits = 0;
-    LastSound = LastStop = -100.;
+    LastSound = -100.;
+    ContactClock = {};
     // Repositioning during an attack must not re-award the already consumed frames.
     Instance = Combat->GetActiveInstanceId();
     Section = Combat->GetActiveActionId();
@@ -210,10 +211,11 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
         return;
     }
     const bool bHadLag = Lag.IsActive();
-    NanamiStrike::FReceiverClock Clock;
+    auto Clock = ContactClock;
+    ContactClock.DiscardThrough(Now);
     if (Defense.IsValid()) Defense->ApplyReceiverTime(Clock);
     Lag.Step(Combat->GetActiveInstanceId(), Combat->GetActiveActionId(), Motion->GetActionMontagePosition(),
-        Attacker->GetActorLocation(), GetActorLocation(), Radius, Now - DeltaSeconds, Now, Clock);
+        Attacker->GetActorLocation(), GetActorLocation(), HitRadius, Now - DeltaSeconds, Now, Clock);
     const float ReceiverDelta = float(Clock.Seconds(Now - DeltaSeconds, Now));
     if (bHadLag != Lag.IsActive())
         UE_LOG(LogTemp, Display, TEXT("STATUS lag active=%d pos=%.4f rate=%.3f"), Lag.IsActive(), Motion->GetActionMontagePosition(), Clock.RateAt(Now));
@@ -238,19 +240,14 @@ void ANanamiTrainingTarget::Tick(float DeltaSeconds)
     }
 }
 
-// Only prevent attacks passing through the practice stand. Preserve sideways motion,
-// retreat, rotation, vertical travel and all motion outside the stand's footprint.
 FTransform ANanamiTrainingTarget::LimitAttackTravel(const FTransform& WorldMotion) const
 {
     if (!HP || !Attacker.IsValid()) return WorldMotion;
-    const FTransform Pose = GroundPose(*Attacker.Get());
-    const FVector ToStand = Pose.InverseTransformPosition(GetActorLocation());
-    FVector Delta = Pose.InverseTransformVectorNoScale(WorldMotion.GetTranslation());
-    const float Clearance = Gardener ? Radius + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius() : 112.f;
-    if (ToStand.X <= 0. || FMath::Abs(ToStand.Y) > Clearance || Delta.X <= 0.) return WorldMotion;
-    Delta.X = FMath::Min(Delta.X, FMath::Max(0., ToStand.X - Clearance));
+    const FVector ToTarget = GetActorLocation() - Attacker->GetActorLocation();
+    const double Clearance = Gardener ? AGardenerOpponent::CollisionRadius()
+        + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius() : 112.;
     FTransform Result = WorldMotion;
-    Result.SetTranslation(Pose.TransformVectorNoScale(Delta));
+    Result.SetTranslation(NanamiStrike::LimitTravel(WorldMotion.GetTranslation(), ToTarget, Clearance));
     return Result;
 }
 
@@ -273,7 +270,7 @@ void ANanamiTrainingTarget::AdvanceStrikes()
         if (Gardener) Gardener->BeginGather(Skill, Pose);
         // 13081003 / 13081103 at frame zero: a new opener can detonate the old mark.
         if (HP && MarkMagic && (Skill == 130810 || Skill == 130811) &&
-            FVector::DistSquared2D(GetActorLocation(), Pose.TransformPosition({200.,0.,0.})) <= FMath::Square(1000.f + Radius))
+            FVector::DistSquared2D(GetActorLocation(), Pose.TransformPosition({200.,0.,0.})) <= FMath::Square(1000.f + HitRadius))
             DetonateMark();
         // The mark's 13082404 can replace this opener synchronously.
         if (Active != Combat->GetActiveInstanceId()) return;
@@ -290,11 +287,13 @@ void ANanamiTrainingTarget::AdvanceStrikes()
     }
     if (Gardener && Gardener->AdvanceGather(Time * 20.f, GroundPose(*Attacker.Get())))
         SetActorLocation(Gardener->Feet());
-    Track.Advance(Time * 20.f, GroundPose(*Attacker.Get()), GetActorLocation(), Radius, Form->IsEnhancedAxeAction(Active),
+    Track.Advance(Time * 20.f, GroundPose(*Attacker.Get()), GetActorLocation(), HitRadius, Form->IsEnhancedAxeAction(Active),
         [this](const NanamiStrike::FWindow& W, int32 Frame, int32 Index, const FTransform& Emitter)
         {
             if (HP && Combat->GetActiveInstanceId() == Instance) Contact(W, Frame, Index, Emitter);
         });
+    if (Gardener && HP && Combat->GetActiveInstanceId() == Instance && Gardener->AdvancePull(Time * 20.f))
+        SetActorLocation(Gardener->Feet());
 }
 
 void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32 Frame, int32 Index, const FTransform& Emitter)
@@ -343,7 +342,25 @@ void ANanamiTrainingTarget::Contact(const NanamiStrike::FWindow& Original, int32
         // contacts must never multiply the same hit stop or double the sound.
         auto* PC = Cast<ATrainingPlayerController>(GetOwner());
         auto* Shared = PC && PC->GetOpponent(0) ? PC->GetOpponent(0) : this;
-        Shared->PlayImpact(W, Index, Landed, bResolvingMark);
+        Shared->PlayImpact(W);
+        // Each target owns its own receiver clock. Multiple contacts on one
+        // frame merge on the attacker's clock without stacking duration.
+        const auto Timing = NanamiStrike::ContactTiming(W.Missile);
+        if (Timing.Launcher.Frames && Defense.IsValid() && Combat->GetActiveInstanceId() == Instance)
+            Defense->HitStop(Timing.Launcher.Rate, Timing.Launcher.Frames);
+        if (HP && Timing.Receiver.Frames)
+        {
+            const double Now = GetWorld()->GetTimeSeconds();
+            ContactClock.Slow(Now, Now + Timing.Receiver.Frames / 20., Timing.Receiver.Rate);
+        }
+        if (Timing.Launcher.Frames || Timing.Receiver.Frames)
+            UE_LOG(LogTemp, Verbose, TEXT("CONTACT time missile=%d launcher=%.2fx%d receiver=%.2fx%d"),
+                W.Missile, Timing.Launcher.Rate, Timing.Launcher.Frames, Timing.Receiver.Rate, Timing.Receiver.Frames);
+        if (HP && Gardener && (W.Missile == 13081302 || W.Missile == 13081402 || W.Missile == 13081502))
+        {
+            Gardener->PullOnHit(Frame, ImpactCenter);
+            SetActorLocation(Gardener->Feet());
+        }
         if (Gardener && FeedbackVfx.IsValid())
             FeedbackVfx->PlayContact(Slot, W.Missile, Gardener->Feet(), ImpactForward);
     }
@@ -363,7 +380,7 @@ void ANanamiTrainingTarget::DetonateMark()
         FeedbackVfx->PlayMarkBurst(Slot, HitCase());
     Contact(Pulse, 0, 1, GroundPose(*Attacker.Get()));
     const bool bInRange = FVector::DistSquared2D(Attacker->GetActorLocation(), GetActorLocation()) <=
-        FMath::Square(400.f + Attacker->GetCapsuleComponent()->GetScaledCapsuleRadius());
+        FMath::Square(400.f + NanamiStrike::PlayerHitRadius);
     const bool bGuarded = bInRange && Orbs->TryGuardContact(Attacker.Get(), 13082404);
     UE_LOG(LogTemp, Display, TEXT("STRIKE mark id=%lld magic=%d guard=%d"), MarkSource, Pulse.Magic, bGuarded);
 }
@@ -399,7 +416,7 @@ void ANanamiTrainingTarget::AccumulateHeat()
     if (!HP || !Attacker.IsValid() || !Form.IsValid() || (Defense.IsValid() && Defense->IsDefeated())) return;
     // 13083103 -> 190825 -> 130829 / 130831. A miss spends star energy but gives no stacks.
     static constexpr NanamiStrike::FWindow Gauge{0, 13083103, 0, 0, 2, 0, 1, 2, 500, 0, 200, 1, 0, 0, 0, 0, 0};
-    const bool bInside = Gauge.Contains(GroundPose(*Attacker.Get()), GetActorLocation(), Radius);
+    const bool bInside = Gauge.Contains(GroundPose(*Attacker.Get()), GetActorLocation(), HitRadius);
     if (bInside) Status.Heat.Add(Form->HasSSS());
     UE_LOG(LogTemp, Display, TEXT("STATUS heat unit=%d inside=%d layers=%d burning=%d"),
         Form->GetHoldUnits(), bInside, Status.Heat.Stacks(), Status.Heat.IsBurning());
@@ -427,7 +444,7 @@ void ANanamiTrainingTarget::AdvanceStatus(float DeltaSeconds, const NanamiStrike
         // Interleave the two clocks. A late field tick cannot grant armor
         // retroactively to a burn earlier in the same rendered frame.
         AdvanceTo(FMath::Clamp(DeltaSeconds - (Age - Pulse), Cursor, double(DeltaSeconds)));
-        if (!HP || FVector::DistSquared2D(GetActorLocation(), Form->GetFieldCenter()) > FMath::Square(9900.f + Radius)) return;
+        if (!HP || FVector::DistSquared2D(GetActorLocation(), Form->GetFieldCenter()) > FMath::Square(9900.f + HitRadius)) return;
         ++FieldHits;
         ApplyPeriodic(Form->IsFieldFire() ? 130893 : 130894, 5000, Pulse + 1);
     });

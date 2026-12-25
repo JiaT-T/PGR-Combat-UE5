@@ -58,6 +58,7 @@ namespace NanamiTargeting
     private:
         FName Action;
         FVector Goal = FVector::ZeroVector;
+        FVector PreviousTarget = FVector::ZeroVector;
         FVector Direction = FVector::ZeroVector;
         double Position = 0.;
         double RecordedSpeed = 0.;

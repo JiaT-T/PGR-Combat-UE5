@@ -829,6 +829,98 @@ namespace NanamiCycle
             });
         }
 
+        void DefensePriority()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            Tap(EKeys::Three, TEXT("YellowSwordToAxe"));
+            AtCursor(TEXT("YellowSwordToAxe"), 1.04f, [this]() {
+                Combat->SetUltimateSP(80);
+                const auto Press = [this](ECombatCommand C) { return Combat->SubmitInput(C, ECombatInputPhase::Pressed); };
+                Check(Press(ECombatCommand::Ultimate) == ECombatInputResult::Buffered &&
+                    Combat->SubmitInput(ECombatCommand::Dodge, ECombatInputPhase::Pressed, Pawn->GetActorForwardVector()) == ECombatInputResult::Buffered &&
+                    Press(ECombatCommand::Ultimate) == ECombatInputResult::Rejected &&
+                    Press(ECombatCommand::BasicAttack) == ECombatInputResult::Rejected &&
+                    Press(ECombatCommand::BlueOrb) == ECombatInputResult::Rejected &&
+                    !Combat->TryCancelForMovement() && SP() == 80 && Combat->GetDodgeDisplayFraction() == 1.f,
+                    TEXT("Dodge survives competing inputs without spending early"));
+            });
+            Steps.Add([this]() { return Action() == TEXT("DodgeTravel"); });
+            Do([this]() {
+                Check(SP() == 80 && Star() == 100 && Balls().BlueStock == 3 && Combat->GetDodgeDisplayFraction() < .8f,
+                    TEXT("Only the committed dodge was paid"));
+            });
+            Idle();
+            Tap(EKeys::J, TEXT("Attack61"));
+        }
+
+        void GuardRetiresInput()
+        {
+            Tap(EKeys::One, TEXT("Attack11"));
+            AtCursor(TEXT("Attack11"), .35f, [this]() {
+                Check(Combat->SubmitInput(ECombatCommand::RedOrb, ECombatInputPhase::Pressed) == ECombatInputResult::Buffered,
+                    TEXT("Follow-up buffered inside the guard interval"));
+                AActor* Source = World->SpawnActor<AActor>();
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Source, nullptr);
+                UGameplayStatics::ApplyDamage(Pawn, 100.f, nullptr, Source, nullptr);
+                Check(Action() == TEXT("Attack40") && Balls().Stars == 1 &&
+                    Combat->GetCurrentLife() == Combat->GetMaxLife(), TEXT("One guard wins both contacts"));
+                Source->Destroy();
+            });
+            Idle();
+            Do([this]() {
+                Check(!SP() && Star() == 0.f && Balls().RedStock == 5 && Balls().Stars == 1,
+                    TEXT("No stale follow-up on guard recovery"));
+            });
+        }
+
+        void SmashClock()
+        {
+            Do([this]() { Form->AddStarlight(100.f); });
+            EnterAxe(15);
+            Hold(EKeys::J, TEXT("Attack42"));
+            Release(EKeys::J);
+            const auto Start = MakeShared<double>(0.);
+            AtCursor(TEXT("Attack42"), 1.f, [this, Start]() {
+                Check(Target() && Target()->GetGardener(), TEXT("Smash timing requires a gardener"));
+                *Start = Now() - Motion->GetActionMontagePosition();
+                if (Target()) PreCastStock = Target()->GetHitCount();
+            });
+            AtCursor(TEXT("Attack42"), 2.1f, [this, Start]() {
+                const double Stop = Now() - *Start - Motion->GetActionMontagePosition();
+                const int32 Hits = Target()->GetHitCount() - PreCastStock;
+                UE_LOG(LogTemp, Display, TEXT("CONTACT observed smash delay=%.5f hits=%d"), Stop, Hits);
+                Check(Hits == 3 && FMath::Abs(Stop - .15) < .007,
+                    TEXT("Contact delay matches both launcher stops regardless of display rate"));
+            });
+            Tap(EKeys::LeftShift, TEXT("DodgeBack"));
+            AtCursor(TEXT("DodgeBack"), .20f, [this]() {
+                Check(Combat->IsDodging(), TEXT("Following dodge owns its playback rate"));
+            });
+        }
+
+        void BlueGather()
+        {
+            Tap(EKeys::One, TEXT("Attack11"));
+            Tap(EKeys::One, TEXT("Attack12"));
+            Tap(EKeys::Two, TEXT("Attack22"));
+            AtCursor(TEXT("Attack22"), .23f, [this]() {
+                auto* Enemy = Target() ? Target()->GetGardener() : nullptr;
+                if (!IsValid(Enemy)) { Check(false, TEXT("Blue test needs gardener")); return; }
+                FVector Spot = Pawn->GetActorLocation() + Pawn->GetActorForwardVector() * 460.
+                    + Pawn->GetActorRightVector() * 240.;
+                Spot.Z = Enemy->GetActorLocation().Z;
+                Enemy->SetActorLocation(Spot);
+                Capture(TEXT("blue-start"));
+            });
+            AtCursor(TEXT("Attack22"), .54f, [this]() {
+                const FVector Offset = Target()->GetGardener()->Feet() - Pawn->GetActorLocation();
+                const double Lateral = FMath::Abs(FVector::DotProduct(Offset, Pawn->GetActorRightVector()));
+                Check(Lateral < 85. && Star() == 100 && SP() == 24, TEXT("190839 pulls towards fixed disk without extra rewards"));
+                Capture(TEXT("blue-pull"));
+            });
+            Idle();
+        }
+
         void ChainBoundaries()
         {
             using W = ECombatChainWindow;
@@ -1076,6 +1168,10 @@ NANAMI_CYCLE_CASE(Guard)
 NANAMI_CYCLE_CASE(GuardBranch)
 NANAMI_CYCLE_CASE(Expiry)
 NANAMI_CYCLE_CASE(HoldCap)
+NANAMI_CYCLE_CASE(DefensePriority)
+NANAMI_CYCLE_CASE(GuardRetiresInput)
+NANAMI_CYCLE_CASE(BlueGather)
+NANAMI_CYCLE_CASE(SmashClock)
 NANAMI_CYCLE_CASE(ChainBoundaries)
 NANAMI_CYCLE_CASE(AxeDodgeResume)
 NANAMI_CYCLE_CASE(HeavyGate)

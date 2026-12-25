@@ -2,6 +2,45 @@
 
 namespace NanamiStrike
 {
+    FContactTiming ContactTiming(int32 Missile)
+    {
+        // ChangeTimeScale, local 20 Hz ticks. A shake without these magic
+        // rows must not stretch an attack, even on a high-damage contact.
+        constexpr FTimeScale Half{.5f, 2};       // 200002
+        constexpr FTimeScale Heavy{.3f, 3};      // 200003
+        constexpr FTimeScale StopOne{0.f, 1};    // 200101
+        constexpr FTimeScale StopTwo{0.f, 2};    // 200102
+        switch (Missile)
+        {
+        case 13080402: case 13080403: return {Heavy, {}};
+        case 13081002: return {{}, StopTwo};
+        case 13084603: return {StopOne, StopOne};
+        case 13084604: return {StopTwo, StopOne};
+        case 13085302: case 13085503: return {{}, Half};
+        case 13085403: return {Half, Half};
+        case 13085603: return {Half, StopOne};
+        default: return {};
+        }
+    }
+
+    FVector LimitTravel(const FVector& Delta, const FVector& ToTarget, double Clearance)
+    {
+        // First contact of the swept footprint. Project only the inward part
+        // of the remainder out of the surface. Keep tangential motion and Z.
+        const FVector Move(Delta.X, Delta.Y, 0.);
+        const FVector Center(ToTarget.X, ToTarget.Y, 0.);
+        const double LengthSq = Move.SizeSquared();
+        const double Along = FVector::DotProduct(Center, Move);
+        if (Along <= 0. || LengthSq <= UE_SMALL_NUMBER) return Delta;
+        const double Gap = Center.SizeSquared() - Clearance * Clearance;
+        const double Disc = Along * Along - LengthSq * Gap;
+        if (Disc <= 0.) return Delta;
+        const double Fraction = FMath::Max(0., (Along - FMath::Sqrt(Disc)) / LengthSq);
+        if (Fraction >= 1.) return Delta;
+        const FVector Normal = (Center - Move * Fraction).GetSafeNormal();
+        return Delta - Normal * (FMath::Max(0., FVector::DotProduct(Move, Normal)) * (1. - Fraction));
+    }
+
     TConstArrayView<FWindow> GetStrikeWindows()
     {
         static constexpr FWindow Data[] = {
@@ -49,25 +88,35 @@ namespace NanamiStrike
         return FMath::RoundToInt32(FMath::Min(Scaled, double(MAX_int32)));
     }
 
-    void FTrack::Begin(int32 Skill, const FTransform& Origin)
+    void FTrack::Begin(int32 Skill, const FTransform& Origin, TConstArrayView<FWindow> Windows)
     {
         Projectiles.Reset();
         PriorPose = Origin;
         PriorFrame = -1.f;
-        for (const FWindow& Window : GetStrikeWindows())
+        for (const FWindow& Window : Windows)
             if (Window.Skill == Skill) Projectiles.Add(FProjectile{&Window, Origin});
     }
 
     void FTrack::Advance(float Frame, const FTransform& Pose, const FVector& Target, float Radius, bool bEnhanced,
         TFunctionRef<void(const FWindow&, int32, int32, const FTransform&)> OnHit)
     {
-        if (Frame < 0.f || Frame <= PriorFrame) return;
+        if (Frame < 0.f || Frame < PriorFrame) return;
+        if (Frame == PriorFrame)
+        {
+            // A frozen montage does not replay a hit. Keep the latest positions
+            // so unfreezing never sweeps across the entire pause.
+            PriorPose = Pose;
+            PriorTarget = Target;
+            return;
+        }
         const int32 Last = FMath::FloorToInt(Frame + KINDA_SMALL_NUMBER);
         // Walk all crossed frames in emission order. No timer can leak into a later combo or exit section.
         for (int32 At = FMath::FloorToInt(PriorFrame + KINDA_SMALL_NUMBER) + 1; At <= Last; ++At)
         {
             FTransform Sample;
-            Sample.Blend(PriorPose, Pose, FMath::Clamp((At - PriorFrame) / (Frame - PriorFrame), 0.f, 1.f));
+            const float Alpha = FMath::Clamp((At - PriorFrame) / (Frame - PriorFrame), 0.f, 1.f);
+            Sample.Blend(PriorPose, Pose, Alpha);
+            const FVector Receiver = PriorFrame < 0.f ? Target : FMath::Lerp(PriorTarget, Target, Alpha);
             for (FProjectile& P : Projectiles)
             {
                 const FWindow& W = *P.Window;
@@ -75,12 +124,13 @@ namespace NanamiStrike
                 if (At == W.Start) P.Anchor = Sample;
                 if (W.IsExtra() && !bEnhanced) continue;
                 const FTransform& Emitter = W.Follow ? Sample : P.Anchor;
-                if (!W.Contains(Emitter, Target, Radius)) continue;
+                if (!W.Contains(Emitter, Receiver, Radius)) continue;
                 P.Next = At + W.Interval;
                 OnHit(W, At, ++P.Hits, Emitter);
             }
         }
         PriorFrame = Frame;
         PriorPose = Pose;
+        PriorTarget = Target;
     }
 }

@@ -4,6 +4,25 @@
 
 namespace NanamiStrike
 {
+    // Npc 1308 / 92210. Only the hurt disk participates in missile tests.
+    // BodyRadius (30/80 cm) remains the movement and targeting footprint.
+    constexpr float PlayerHitRadius = 10.f;
+    constexpr float GardenerHitRadius = 30.f;
+
+    struct FTimeScale
+    {
+        float Rate = 1.f;
+        int32 Frames = 0;
+    };
+
+    // Missile.MagicLauncherNpc and Missile.Magic use separate local clocks.
+    struct FContactTiming
+    {
+        FTimeScale Launcher, Receiver;
+    };
+    FContactTiming ContactTiming(int32 Missile);
+    FVector LimitTravel(const FVector& Delta, const FVector& ToTarget, double Clearance);
+
     // One projectile, not one damage event. Attack data is in 20 Hz frames and UE centimetres.
     struct FWindow
     {
@@ -25,7 +44,7 @@ namespace NanamiStrike
     // swing can still connect later during the lifetime of the projectile.
     struct FTrack
     {
-        void Begin(int32 Skill, const FTransform& Origin);
+        void Begin(int32 Skill, const FTransform& Origin, TConstArrayView<FWindow> Windows = GetStrikeWindows());
         void Advance(float Frame, const FTransform& Pose, const FVector& Target, float Radius, bool bEnhanced,
             TFunctionRef<void(const FWindow&, int32, int32, const FTransform&)> OnHit);
 
@@ -39,6 +58,7 @@ namespace NanamiStrike
         };
         TArray<FProjectile, TInlineAllocator<6>> Projectiles;
         FTransform PriorPose = FTransform::Identity;
+        FVector PriorTarget = FVector::ZeroVector;
         float PriorFrame = -1.f;
     };
 }

@@ -4,6 +4,35 @@
 
 namespace GardenerCombat
 {
+    // 190839 is in the damage missile's Magic list. A confirmed hit
+    // contributes one interval, never a free pull before first contact.
+    struct FBluePull
+    {
+        void Begin(int32 Frame, const FVector& At)
+        {
+            Center = At;
+            Cursor = Frame;
+            End = Frame + 1;
+        }
+
+        FVector Advance(float Frame, const FVector& From)
+        {
+            const float Until = FMath::Min(Frame, End);
+            if (Until <= Cursor) return FVector::ZeroVector;
+            constexpr double Stop = 15., Speed = 1200.;
+            const double Step = Speed * (Until - Cursor) / 20.;
+            Cursor = Until;
+            FVector Delta = Center - From;
+            Delta.Z = 0.;
+            const double Range = Delta.Size2D();
+            return Range <= Stop ? FVector::ZeroVector : Delta * (FMath::Min(Step, Range - Stop) / Range);
+        }
+
+    private:
+        FVector Center = FVector::ZeroVector;
+        float Cursor = 0.f, End = 0.f;
+    };
+
     // SkillKeyframe.Cast -> Missile -> Magic 190854, DragNpc 1|1|50|0.1.
     // Times in 20 Hz frames, lengths in UE centimetres. The drag emitters
     // have no damage, mark, gauge or hit events of their own.
@@ -34,7 +63,7 @@ namespace GardenerCombat
         // Each pulse controls just its own interval. Sweep the remaining distance
         // in smaller slices on fast displays and process skipped pulses on hitches.
         template<class ReadPosition, class Move>
-        bool Advance(float Frame, const FTransform& Pose, float BodyRadius, bool bEligible,
+        bool Advance(float Frame, const FTransform& Pose, float HitRadius, bool bEligible,
             ReadPosition&& Position, Move&& Sweep)
         {
             if (!Count || Frame <= PriorFrame) return false;
@@ -54,7 +83,7 @@ namespace GardenerCombat
                         const FTransform Emitter = W.bFollow ? Sample(From, Frame, Pose) : Anchor;
                         Center = Emitter.TransformPositionNoScale({W.Offset, 0., 0.});
                         bCaptured = bEligible && FVector::DistSquared2D(Position(), Center)
-                            <= FMath::Square(W.Radius + BodyRadius);
+                            <= FMath::Square(W.Radius + HitRadius);
                     }
                     if (!bEligible) bCaptured = false;
                     if (bCaptured)

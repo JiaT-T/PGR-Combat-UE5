@@ -42,13 +42,15 @@ public:
     void Advance(float Seconds, bool bAutomatic);
     void BeginGather(int32 Skill, const FTransform& Origin);
     bool AdvanceGather(float Frame, const FTransform& PoseTransform);
+    void PullOnHit(int32 Frame, const FVector& Center);
+    bool AdvancePull(float Frame);
     void CancelAttack();
     void SetPresentationPaused(bool bHide);
     void SyncMatrixOutline(double Elapsed);
     float WarningLeft() const;
-    static float HurtRadius();
+    static float CollisionRadius();
     FVector Feet() const;
-    float FloorHeight() const { return GroundZ - HurtRadius(); }
+    float FloorHeight() const { return GroundZ - CollisionRadius(); }
     const GardenerCombat::FBlow* IncomingBlow() const;
     void ConfirmImpact() { bConnected = true; }
     bool IsReady() const;
@@ -80,7 +82,9 @@ private:
     bool StartMove(int32 Index);
     bool Loops() const;
     bool Rush(float Distance);
-    void StepAttack(float Dt);
+    void StepAttack(float Dt, const FVector& PlayerSample);
+    NanamiStrike::FTrack AttackTrack;
+    FVector PreviousPlayer = FVector::ZeroVector;
     TArray<FCandidate, TInlineAllocator<5>> Candidates;
     FRandomStream Decisions;
     double BattleTime = 0., NextChoice = 0., ReadyAt = 0., RunCheck = 0.;
@@ -105,6 +109,7 @@ private:
     float Height = 0.f, StartHeight = 0.f, GroundZ = 0.f;
     float ProtectedFor = 0.f;
     GardenerCombat::FGatherTrack Gather;
+    GardenerCombat::FBluePull Pull;
     FVector Away = FVector::ZeroVector;
     const GardenerCombat::FBlow* Reaction = nullptr;
     int32 Slot = 0, ContactsSent = 0;

@@ -119,6 +119,25 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
         }
         return ECombatInputResult::Ignored;
     }
+    // 1308 selector 1015881 tries dodge (206002) before ultimate, basic
+    // and orb branches. A rejected dodge must leave the old command intact.
+    if (Command == ECombatCommand::Dodge)
+    {
+        if (Phase != ECombatInputPhase::Pressed || WorldDirection.ContainsNaN())
+        {
+            return ECombatInputResult::Ignored;
+        }
+        const FVector Direction = WorldDirection.GetSafeNormal2D();
+        return SubmitDodge(ScriptHost->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()), Direction);
+    }
+    if (!BufferedActionId.IsNone() && BufferedCommand == ECombatCommand::Dodge)
+    {
+        // A second dodge can have a longer lockout. Do not block an already
+        // legal ultimate just because the dodge itself cannot start yet.
+        if (Command != ECombatCommand::Ultimate || GetUltimateInputWindow() != ECombatChainWindow::Chain
+            || Motion->HasReachedDodgeWindow())
+            return ECombatInputResult::Rejected;
+    }
     if (Command == ECombatCommand::Ultimate)
     {
         return Phase == ECombatInputPhase::Pressed
@@ -128,15 +147,6 @@ ECombatInputResult UCombatComponent::SubmitInput(ECombatCommand Command, ECombat
     if (BufferedCommand == ECombatCommand::Ultimate && !BufferedActionId.IsNone())
     {
         return ECombatInputResult::Rejected;
-    }
-    if (Command == ECombatCommand::Dodge)
-    {
-        if (Phase != ECombatInputPhase::Pressed || WorldDirection.ContainsNaN())
-        {
-            return ECombatInputResult::Ignored;
-        }
-        const FVector Direction = WorldDirection.GetSafeNormal2D();
-        return SubmitDodge(ScriptHost->ResolveAction(this, Command, Phase, !Direction.IsNearlyZero()), Direction);
     }
     const bool bLocked = IsActionLocked();
     const bool bBasicTap = Command == ECombatCommand::BasicAttack

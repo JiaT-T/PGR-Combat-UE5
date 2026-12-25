@@ -1,6 +1,5 @@
 #include "Training/NanamiTrainingTarget.h"
 
-#include "Training/NanamiDefenseComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
@@ -26,7 +25,7 @@ bool UNanamiImpactCamera::ModifyCamera(float DeltaTime, FMinimalViewInfo& POV)
     return false;
 }
 
-void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Index, int32 Applied, bool bMark)
+void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W)
 {
     const double Now = GetWorld()->GetTimeSeconds();
     if (Camera.IsValid()) Camera->Kick(W);
@@ -41,13 +40,5 @@ void ANanamiTrainingTarget::PlayImpact(const NanamiStrike::FWindow& W, int32 Ind
             LastSound = Now;
             UE_LOG(LogTemp, Display, TEXT("STRIKE sound missile=%d cue=%d name=%s"), W.Missile, W.HitCue, *Sound->GetName());
         }
-    }
-    // Brief, local hit-stop on the contact montage only. Never slow world timers,
-    // channelled attacks, cinematic cameras, or the next montage after a cancel.
-    if (bMark || Index != 1 || !W.Shake || W.Skill == 130831 || W.Skill == 130834 || Now - LastStop < .14) return;
-    if (Defense.IsValid() && W.Skill != 130836 && W.Skill != 130837 && W.Skill != 130839)
-    {
-        LastStop = Now;
-        Defense->HitStop(.018 + .028 * FMath::Clamp(Applied / 12000.f, .25f, 1.f));
     }
 }

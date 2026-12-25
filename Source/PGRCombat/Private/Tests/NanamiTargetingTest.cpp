@@ -191,6 +191,14 @@ bool FNanamiTargetingRules::RunTest(const FString&)
                 At += Travel.Advance(double(I) / FPS, At, Goal);
             return At.X;
         };
+        FCastTravel Passing;
+        Passing.Begin(TEXT("Attack22"), FVector::ZeroVector, {800,0,0});
+        TestTrue(TEXT("Opponent passing behind never causes a forward lunge"),
+            Passing.Advance(.25, FVector::ZeroVector, {-100,0,0}).IsNearlyZero() &&
+            Passing.Advance(.35, FVector::ZeroVector, {-100,0,0}).IsNearlyZero());
+        Passing.Begin(TEXT("Attack22"), FVector::ZeroVector, {400,0,0});
+        TestTrue(TEXT("Animation already passed the original goal"),
+            Passing.Advance(.35, {230,0,0}, {400,0,0}).IsNearlyZero());
         TestTrue(TEXT("No Move key on the opener"), Move(TEXT("Attack01"), 1000.) == 0.);
         TestTrue(TEXT("Conditional 130816 skipped"), Move(TEXT("YellowSwordToAxe"), 800.) == 0.);
         TestTrue(TEXT("Near target cannot reverse the caster"), Move(TEXT("Attack22"), 200.) == 0.);

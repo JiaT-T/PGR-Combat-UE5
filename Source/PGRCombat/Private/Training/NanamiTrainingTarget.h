@@ -86,7 +86,7 @@ private:
     int32 NextAttack = 1;
     int32 MaxHP = 1000000;
     NanamiStrike::FTrainingProfile Profile;
-    float Radius = 46.f;
+    float HitRadius = 46.f;
     int32 HP = MaxHP;
     uint32 PlacementSerial = 0;
     double LastDamageTime = -100.;
@@ -129,12 +129,12 @@ private:
     void AdvanceStatus(float DeltaSeconds, const NanamiStrike::FReceiverClock& Clock);
     void ApplyPeriodic(int32 Magic, int32 Ratio, int32 Ordinal);
     void Contact(const NanamiStrike::FWindow& Window, int32 Frame, int32 Index, const FTransform& Emitter);
-    void PlayImpact(const NanamiStrike::FWindow& Window, int32 Index, int32 Applied, bool bMark);
+    void PlayImpact(const NanamiStrike::FWindow& Window);
+    NanamiStrike::FReceiverClock ContactClock;
     NanamiStrike::FUltimateLag Lag;
     bool bCinematic = false;
     double DefeatedAt = -100.;
     double LastSound = -100.;
-    double LastStop = -100.;
     int32 SoundIndex = 0;
     UPROPERTY() TArray<TObjectPtr<USoundWave>> HitSounds;
 };

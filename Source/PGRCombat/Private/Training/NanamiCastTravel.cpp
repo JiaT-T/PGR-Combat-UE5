@@ -40,6 +40,7 @@ void FCastTravel::Begin(FName Section, const FVector& Origin, const FVector& Tar
     {
         if (Key.Section != Section) continue;
         Action = Section;
+        PreviousTarget = Target;
         Direction = (Target - Origin).GetSafeNormal2D();
         // SkillMoveType 2. Both body radii and the positive track distance
         // shorten the initial goal. A point behind the caster is clamped.
@@ -52,7 +53,12 @@ void FCastTravel::Begin(FName Section, const FVector& Origin, const FVector& Tar
 FVector FCastTravel::Advance(double Time, const FVector& Origin, const FVector& Target)
 {
     const double End = Time * 20.;
-    if (Action.IsNone() || End <= Position) return FVector::ZeroVector;
+    if (Action.IsNone() || End < Position) return FVector::ZeroVector;
+    if (End == Position)
+    {
+        PreviousTarget = Target;
+        return FVector::ZeroVector;
+    }
     FVector Added = FVector::ZeroVector;
     for (const FMoveKey& Key : MoveKeys)
     {
@@ -65,18 +71,25 @@ FVector FCastTravel::Advance(double Time, const FVector& Origin, const FVector& 
             const double Until = FMath::Min(Last, Frame + 1.);
             const FVector Here = Origin + Added;
             double Step = Key.Speed / 20. + Key.Acceleration / 400. * (Frame - .5);
+            // RecordTarget samples the opponent once per logic frame, not once
+            // per rendered slice. The current target may shorten the approach
+            // but cannot extend a cast past its original goal.
+            const double Alpha = FMath::Clamp((Key.Start + Frame - Position) / (End - Position), 0., 1.);
+            const FVector Aim = FMath::Lerp(PreviousTarget, Target, Alpha) - Here;
             if (Key.Record > 0)
             {
-                if (Frame < Key.Record)
+                if (Frame < Key.Record && Cursor == Frame)
                 {
-                    const double Distance = FVector::Dist2D(Here, Target) * .01 - Key.Offset;
-                    Direction = (Target - Here).GetSafeNormal2D();
-                    RecordedSpeed = FMath::Clamp(Distance / (Key.Length - Cursor), 0., Key.SpeedCap / 20.);
+                    const double Distance = Aim.Size2D() * .01 - Key.Offset;
+                    Direction = Aim.GetSafeNormal2D();
+                    RecordedSpeed = FMath::Clamp(Distance / (Key.Length - Frame), 0., Key.SpeedCap / 20.);
                 }
                 Step = RecordedSpeed;
             }
             const double Request = 100. * Step * (Until - Cursor);
-            const double Remaining = FVector::Dist2D(Here, Goal);
+            const double ToGoal = FVector::DotProduct(Goal - Here, Direction);
+            const double ToBody = FVector::DotProduct(Aim, Direction) - (100. * Key.TrackDistance + 30. + 80.);
+            const double Remaining = FMath::Max(0., FMath::Min(ToGoal, ToBody));
             Added += Direction * FMath::Min(Request, Remaining);
             if (Request >= Remaining)
             {
@@ -86,6 +99,7 @@ FVector FCastTravel::Advance(double Time, const FVector& Origin, const FVector& 
             Cursor = Until;
         }
     }
+    PreviousTarget = Target;
     Position = End;
     return Added;
 }

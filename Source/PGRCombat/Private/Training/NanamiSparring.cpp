@@ -76,8 +76,8 @@ bool ANanamiTrainingTarget::PlaceGardener(const FVector& At)
     FActorSpawnParameters Params;
     Params.Owner = this;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    Radius = AGardenerOpponent::HurtRadius();
-    Gardener = GetWorld()->SpawnActor<AGardenerOpponent>(At + FVector::UpVector * Radius, GetActorRotation(), Params);
+    HitRadius = NanamiStrike::GardenerHitRadius;
+    Gardener = GetWorld()->SpawnActor<AGardenerOpponent>(At + FVector::UpVector * AGardenerOpponent::CollisionRadius(), GetActorRotation(), Params);
     if (!Gardener || !Gardener->Prepare(*Attacker.Get(), *Defense.Get())) return false;
     MaxHP = Profile.OpponentLife;
     FParse::Value(FCommandLine::Get(), TEXT("GardenHP="), MaxHP);

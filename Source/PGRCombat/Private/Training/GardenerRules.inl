@@ -3,7 +3,6 @@
 // Units: seconds, cm, cm/s, cm/s^2. Keys are on the 20 Hz combat timeline.
 constexpr float ModelScale = 0.8f;
 constexpr float BodyRadius = 80.0;
-constexpr float PlayerRadius = 30.0;
 constexpr float WakeProtection = 0.3f;
 constexpr float HideDelay = 0.05f;
 constexpr float HeightLimit = 300.0;
@@ -83,7 +82,7 @@ constexpr FAttack Moves[] = {
 
 constexpr NanamiStrike::FWindow EnemyWindows[] = {
     {902104, 90210401, 801050, 16, 2, 0, 1, 1, 200, 200, 200, 0, 5000, 0, 70, 350, 10},
-    {902106, 90210601, 801037, 0, 60, 0, 1, 1, 200, 150, 100, 0, 3700, 0, 20, 400, 10},
+    {902106, 90210601, 801037, 0, 60, 0, 1, 1, 200, 150, 100, 1, 3700, 0, 20, 400, 10},
     {902101, 90210101, 801060, 26, 2, 0, 1, 1, 100, 290, 150, 0, 6000, 0, 20, 300, 10},
     {902102, 90210201, 801060, 23, 2, 0, 1, 1, 100, 270, 200, 0, 6000, 0, 40, 500, 10},
     {902103, 90210301, 801025, 22, 2, 0, 1, 2, 300, 0, 0, 0, 2500, 0, 70, 150, 20},

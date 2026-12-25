@@ -68,7 +68,7 @@ AGardenerOpponent::AGardenerOpponent()
     MatrixMaterial = Outline.Object;
 }
 
-float AGardenerOpponent::HurtRadius() { return BodyRadius; }
+float AGardenerOpponent::CollisionRadius() { return BodyRadius; }
 FVector AGardenerOpponent::Feet() const { return GetActorLocation() - FVector::UpVector * BodyRadius; }
 FName AGardenerOpponent::GetPhaseName() const { return Pose; }
 bool AGardenerOpponent::IsReady() const { return !bPausedForCamera && !bDead && Phase == EPhase::Idle; }
@@ -251,6 +251,8 @@ bool AGardenerOpponent::StartMove(int32 Index)
     Duration = Move.Frames / Hz;
     bConnected = false;
     Sent.Reset();
+    PreviousPlayer = Player->GetActorLocation();
+    AttackTrack.Begin(Move.Skill, FTransform(GetActorRotation(), Feet()), EnemyWindows);
     UE_LOG(LogTemp, Display, TEXT("GARDEN attack skill=%d length=%.2f"), Move.Skill, Duration);
     return true;
 }
@@ -304,6 +306,7 @@ void AGardenerOpponent::Shift(const FVector& Delta)
 void AGardenerOpponent::BeginGather(int32 Skill, const FTransform& Origin)
 {
     Gather.Begin(Skill, Origin);
+    Pull = {};
 }
 
 bool AGardenerOpponent::AdvanceGather(float Frame, const FTransform& PoseTransform)
@@ -311,7 +314,7 @@ bool AGardenerOpponent::AdvanceGather(float Frame, const FTransform& PoseTransfo
     const bool bEligible = !bPausedForCamera && !bDead && Phase != EPhase::Dead && ProtectedFor <= 0.f
         && Player.IsValid() && Defense.IsValid() && !Defense->IsDefeated();
     const FVector BeforeGather = GetActorLocation();
-    Gather.Advance(Frame, PoseTransform, HurtRadius(), bEligible,
+    Gather.Advance(Frame, PoseTransform, NanamiStrike::GardenerHitRadius, bEligible,
         [this]() { return GetActorLocation(); },
         [this](const FVector& Delta, int32 Missile, int32 Pulse)
         {
@@ -323,7 +326,26 @@ bool AGardenerOpponent::AdvanceGather(float Frame, const FTransform& PoseTransfo
     return !GetActorLocation().Equals(BeforeGather, UE_SMALL_NUMBER);
 }
 
-void AGardenerOpponent::StepAttack(float Dt)
+void AGardenerOpponent::PullOnHit(int32 Frame, const FVector& Center)
+{
+    // Drain only the previous paid interval if several logic frames were
+    // crossed together. The missile center stays fixed after emission.
+    AdvancePull(Frame);
+    if (!bPausedForCamera && !bDead && ProtectedFor <= 0.f) Pull.Begin(Frame, Center);
+}
+
+bool AGardenerOpponent::AdvancePull(float Frame)
+{
+    const FVector Before = GetActorLocation();
+    const FVector Delta = Pull.Advance(Frame, Before);
+    if (Delta.IsNearlyZero() || bPausedForCamera || bDead || ProtectedFor > 0.f) return false;
+    Shift(Delta);
+    UE_LOG(LogTemp, Verbose, TEXT("GATHER blue frame=%.3f requested=%.2f moved=%.2f"),
+        Frame, Delta.Size2D(), FVector::Dist2D(Before, GetActorLocation()));
+    return !GetActorLocation().Equals(Before, UE_SMALL_NUMBER);
+}
+
+void AGardenerOpponent::StepAttack(float Dt, const FVector& PlayerSample)
 {
     const auto& Move = Moves[Slot];
     const float Prior = Age;
@@ -340,14 +362,15 @@ void AGardenerOpponent::StepAttack(float Dt)
     if (!bRush) Shift(GetActorForwardVector() * Distance);
     const int32 Frame = FMath::FloorToInt(Age * Hz + .0001f);
     AdvanceSourceFrame(Frame);
-    for (const auto& W : EnemyWindows)
-    {
-        if (W.Skill != ActiveOriginalSkill || Frame < W.Start || Sent.Contains(W.Missile)) continue;
-        if (Frame >= W.Start + W.Life && Prior * Hz >= W.Start) continue;
-        const FTransform Origin(GetActorRotation(), Feet());
-        if (W.Contains(Origin, Player->GetActorLocation(), PlayerRadius)) Strike(W);
-        if (Defense->IsDefeated()) break;
-    }
+    // Non-bound attacks stay at their emission pose. Only the charge
+    // (90210601 BindLauncher) follows the gardener after the cast.
+    AttackTrack.Advance(Age * Hz, FTransform(GetActorRotation(), Feet()), PlayerSample,
+        NanamiStrike::PlayerHitRadius, false,
+        [this](const NanamiStrike::FWindow& W, int32, int32, const FTransform&)
+        {
+            if (!Defense->IsDefeated() && Phase == EPhase::Attack && ActiveOriginalSkill == W.Skill)
+                Strike(W);
+        });
     if (Defense->IsDefeated())
     {
         CancelAttack();
@@ -494,6 +517,9 @@ void AGardenerOpponent::Advance(float Seconds, bool bAutomatic)
     // under the receiver clock even while the cinematic hides the mesh.
     if (!Player.IsValid() || !Defense.IsValid() || Seconds <= 0.f) return;
     // Subdivide hitches so a short-lived contact and the apex of a launch cannot be skipped.
+    const float Total = Seconds;
+    const FVector StartPlayer = Phase == EPhase::Attack ? PreviousPlayer : Player->GetActorLocation();
+    const FVector EndPlayer = Player->GetActorLocation();
     while (Seconds > UE_SMALL_NUMBER)
     {
         const float Dt = FMath::Min(Seconds, 1.f / 60.f);
@@ -501,7 +527,11 @@ void AGardenerOpponent::Advance(float Seconds, bool bAutomatic)
         if (bAutomatic) BattleTime += Dt;
         const FVector Before = GetActorLocation();
         if (Phase == EPhase::Idle && bAutomatic && !Defense->IsDefeated()) Pursue(Dt);
-        if (Phase == EPhase::Attack) StepAttack(Dt);
+        if (Phase == EPhase::Attack)
+        {
+            PreviousPlayer = FMath::Lerp(StartPlayer, EndPlayer, 1.f - (Seconds - Dt) / Total);
+            StepAttack(Dt, PreviousPlayer);
+        }
         else StepReaction(Dt);
         // Only the visual cycle follows swept displacement. The attack age,
         // cooldowns and the one-shot missile still use the 20 Hz source clock.
