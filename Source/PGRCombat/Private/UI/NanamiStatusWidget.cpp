@@ -136,6 +136,7 @@ void UNanamiAbilityWidget::ConfigureStatus()
                 I == SpecialBegin ? TEXT("EnemySpecialBegin") : TEXT("EnemySpecialFade");
             Image = WidgetTree->ConstructWidget<UNanamiBurnEffect>(UNanamiBurnEffect::StaticClass(), Name);
         }
+        else if (I == Emblem) Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("PlayerAffixIcon"));
         else if (I == ArmorIcon) Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("EnemyArmorAffix"));
         else Image = WidgetTree->ConstructWidget<UImage>();
         Image->SetVisibility(ESlateVisibility::Collapsed);
@@ -187,19 +188,21 @@ void UNanamiAbilityWidget::RefreshStatus()
         CastChecked<UNanamiBurnEffect>(StatusImages[Part])->SelectTile(FMath::FloorToInt(Age * SamplesPerSecond), 6, 10);
     };
 
-    // These are different prefab containers. The player's existing emblem stays
-    // under the vitals. Ordinary target affixes grow left from the right edge.
+    // AffixTemplateBlue/Red use the same 42/40/45 stack but live in
+    // independently scaled panels. Scale the timer and frame with the icon.
     auto Affix = [&](int32 Part, UTexture2D* Icon, FVector2D At, float Time)
     {
         if (Time <= 0.f || !Icon) return;
         const bool bBlue = Part == PlayerBack;
-        const double K = bBlue ? 1. : .60;
+        const double K = bBlue ? .66 : .60;
         Show(Part, StatusTextures[bBlue ? BlueBack : RedBack], At, FVector2D(42.,42.) * K);
         Show(Part+1, StatusTextures[bBlue ? BlueFill : RedFill], At, FVector2D(40.,40.) * K);
         Vertical(*StatusImages[Part+1], Time);
         Show(Part+2, Icon, At, FVector2D(45.,45.) * K);
     };
-    if (!UltimateCinematicInstance) Affix(PlayerBack, UltimateEmblemTexture, {102.,94.}, Blazing);
+    // PanelRoleBuff sits below the left end of the energy bar, independent
+    // of its tilt. The 960x432 hold clips show a 19.8 px glyph at (64, 45.5).
+    if (!UltimateCinematicInstance) Affix(PlayerBack, UltimateEmblemTexture, {96., 68.25}, Blazing);
     if (State)
     {
         // NpcAffix priority 50. Preserve insertion order across refreshes,

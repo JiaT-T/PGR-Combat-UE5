@@ -237,8 +237,22 @@ void FocusPointer()
     Wait(.24);
     Do([this]() { CheckFocus(0, true); });
     Shot(TEXT("mouse"));
-    Do([this]() { FocusPointerEvent(true, false); });
-    Wait(.27);
+    Do([this]() {
+        const auto* Button = Cast<UButton>(Hud->GetWidgetFromName(TEXT("FocusButton")));
+        const auto* Icon = Cast<UImage>(Hud->GetWidgetFromName(TEXT("FocusIcon")));
+        Check(Button && Button->GetBackgroundColor().A <= .02f && Icon && Icon->IsVisible() &&
+            Icon->GetCachedGeometry().GetLocalSize().Equals(FVector2D(56., 56.), .1f),
+            TEXT("Released focus glyph fills the original 80/120 area on a faint background"));
+        FocusPointerEvent(true, false);
+    });
+    Wait(.12);
+    Do([this]() {
+        const auto* Button = Cast<UButton>(Hud->GetWidgetFromName(TEXT("FocusButton")));
+        Check(Button && Button->GetBackgroundColor().Equals(FLinearColor::FromSRGBColor(FColor(15, 112, 188, 40)), .001f),
+            TEXT("Focus press restores the original blue tint"));
+    });
+    Shot(TEXT("pressed"));
+    Wait(.15);
     Do([this]() { CheckFocus(INDEX_NONE, false); FocusPointerEvent(false, false); Key(EKeys::LeftAlt, false); });
     Wait(.22);
     Do([this]() { CheckFocus(INDEX_NONE, false); FocusPointerEvent(true, true); });

@@ -15,7 +15,9 @@ namespace
 {
     FLinearColor ButtonTint(float Alpha)
     {
-        const FLinearColor Up = FLinearColor::FromSRGBColor(FColor(0, 0, 0, 40));
+        // FocusButton/Bg is present. In idle gameplay its black disc reduces
+        // local brightness by ~1%. Keep the prefab's blue press and 0.1 s fade.
+        const FLinearColor Up(0.f, 0.f, 0.f, .01f);
         const FLinearColor Down = FLinearColor::FromSRGBColor(FColor(15, 112, 188, 40));
         return FMath::Lerp(Up, Down, Alpha);
     }
@@ -30,17 +32,18 @@ void UNanamiAbilityWidget::ConfigureFocus()
     auto* Root = Cast<UCanvasPanel>(WidgetTree->RootWidget);
     if (!Root) return;
 
-    // UiFightNpcPortraitV30/SafeAreaContentPane. The existing action row
-    // maps the 210-unit spacing to 147. Preserve Focus relative to Dodge.
+    // UiFightNpcPortraitV30/FocusButton. The live layout places the center
+    // at (1067.75, 165.5) in 1280x576. Retain the bottom-right safe-area anchor.
     constexpr double K = 147. / 210.;
-    const FVector2D DodgeCenter(-271., -94.);
-    const FVector2D Offset(1632. - 1582., 111. - 519.);
+    constexpr double ButtonSize = 120. * K;
+    constexpr double GlyphSize = 80. * K;
     FocusButton = WidgetTree->ConstructWidget<UNanamiHudButton>(UNanamiHudButton::StaticClass(), TEXT("FocusButton"));
     auto* Placement = Root->AddChildToCanvas(FocusButton);
     Placement->SetAnchors(FAnchors(1.f, 1.f));
     Placement->SetAlignment(FVector2D(.5, .5));
-    Placement->SetPosition(DodgeCenter + K * Offset);
-    Placement->SetSize(FVector2D(120., 120.) * K);
+    Placement->SetPosition(FVector2D(-239., -462.));
+    Placement->SetSize(FVector2D(ButtonSize, ButtonSize));
+    FocusButton->SetPixelSnapping(EWidgetPixelSnapping::Disabled);
     Placement->SetZOrder(10);
 
     FSlateBrush Back;
@@ -57,11 +60,14 @@ void UNanamiAbilityWidget::ConfigureFocus()
     auto* Icon = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("FocusIcon"));
     Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
     Icon->SetBrushFromTexture(FocusGlyph);
-    Icon->SetDesiredSizeOverride(FVector2D(80., 80.) * K);
+    Icon->SetPixelSnapping(EWidgetPixelSnapping::Disabled);
+    Icon->SetColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, .30f));
+    // Arrange the 80-unit child inside the 120-unit hit area. A centered
+    // image can otherwise fall back to the brush's 32-unit desired size.
     auto* GlyphSlot = CastChecked<UButtonSlot>(FocusButton->AddChild(Icon));
-    GlyphSlot->SetHorizontalAlignment(HAlign_Center);
-    GlyphSlot->SetVerticalAlignment(VAlign_Center);
-    GlyphSlot->SetPadding(FMargin(0.f));
+    GlyphSlot->SetHorizontalAlignment(HAlign_Fill);
+    GlyphSlot->SetVerticalAlignment(VAlign_Fill);
+    GlyphSlot->SetPadding(FMargin((ButtonSize - GlyphSize) * .5));
     FocusButton->OnPressed.AddUniqueDynamic(this, &ThisClass::OnFocusPressed);
     FocusButton->OnReleased.AddUniqueDynamic(this, &ThisClass::OnFocusReleased);
     FocusButton->OnClicked.AddUniqueDynamic(this, &ThisClass::OnFocusClicked);
@@ -95,7 +101,11 @@ void UNanamiAbilityWidget::RefreshFocus(float DeltaTime)
     if (FocusDownAt >= 0. && GetWorld()->GetTimeSeconds() - FocusDownAt >= NanamiTargeting::HoldSeconds)
         OnFocusReleased();
     if (!FocusButton) return;
-    const float Next = FMath::FInterpConstantTo(FocusPressedAlpha, FocusButton->IsPressed() ? 1.f : 0.f, DeltaTime, 10.f);
+    // XUiButtonEffectColor.IgnoreTimeScale. Use the undilated game frame
+    // even during fixed-step replays, where Slate may tick faster than the game.
+    const UWorld* World = GetWorld();
+    const float FrameSeconds = World ? World->GetTime().GetDeltaRealTimeSeconds() : DeltaTime;
+    const float Next = FMath::FInterpConstantTo(FocusPressedAlpha, FocusButton->IsPressed() ? 1.f : 0.f, FrameSeconds, 10.f);
     if (Next != FocusPressedAlpha)
     {
         FocusPressedAlpha = Next;

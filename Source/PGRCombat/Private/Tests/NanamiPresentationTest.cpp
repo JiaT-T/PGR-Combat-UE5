@@ -529,6 +529,8 @@ namespace NanamiPresentation
             Do([this]() {
                 const auto* Vitals = Hud->GetWidgetFromName(TEXT("PlayerVitals"));
                 Check(Vitals && Vitals->IsVisible() == !FParse::Param(FCommandLine::Get(), TEXT("NoNanamiVitals")), TEXT("Vitals default and opt-out"));
+                const auto* Emblem = Hud->GetWidgetFromName(TEXT("PlayerAffixIcon"));
+                Check(Emblem && !Emblem->IsVisible(), TEXT("No player affix before YellowHold"));
                 Check(Hud->GetWidgetFromName(TEXT("YellowOrbAlternate"))->GetRenderOpacity() < .6f && !Form->CanStartYellowHold(), TEXT("Yellow low"));
             });
             Shot(TEXT("zero"));
@@ -593,7 +595,13 @@ namespace NanamiPresentation
             Shot(TEXT("hold"));
             Do([this]() { YellowInput(false); });
             Idle();
-            Do([this]() { Check(!Axe() && Form->HasBlazingEmblem() && Form->GetStarlight() > 0.f, TEXT("HUD hold exits early")); });
+            Do([this]() {
+                Check(!Axe() && Form->HasBlazingEmblem() && Form->GetStarlight() > 0.f, TEXT("HUD hold exits early"));
+                const auto* Emblem = Hud->GetWidgetFromName(TEXT("PlayerAffixIcon"));
+                const auto* Slot = Emblem ? Cast<UCanvasPanelSlot>(Emblem->Slot) : nullptr;
+                Check(Slot && Emblem->IsVisible() && Slot->GetSize().Equals(FVector2D(29.7, 29.7), .01) &&
+                    Slot->GetPosition().Equals(FVector2D(96., 68.25), .01), TEXT("Player affix below energy bar"));
+            });
             if (bUseSlate) Do([this]() { Key(EKeys::LeftAlt, false); });
             Shot(TEXT("emblem"));
             ExhaustDodges();
