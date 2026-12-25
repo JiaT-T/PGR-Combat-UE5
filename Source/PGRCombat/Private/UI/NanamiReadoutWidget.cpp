@@ -5,12 +5,17 @@
 #include "Components/TextBlock.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
 #include "Rendering/DrawElements.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace NanamiRollUI
 {
+    static TAutoConsoleVariable<int32> CVarShowDamageAndCombo(
+        TEXT("pgr.ShowDamageAndCombo"), 0,
+        TEXT("Display incoming and outgoing damage numbers and the combo counter (0 off, 1 on)."));
+
     enum EImage { Thunder = 10, Fire, Combo, Total };
 
     struct FSample { float Digits, Icon, X; };
@@ -54,6 +59,8 @@ int32 UNanamiAbilityWidget::PaintReadout(const FGeometry& Geometry, FSlateWindow
 {
     using namespace NanamiRollUI;
     using namespace NanamiStrike;
+    if (!CVarShowDamageAndCombo.GetValueOnGameThread()) return Layer;
+
     const auto* PC = GetOwningPlayer();
     const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
     if (!Pawn || FeedbackTextures.Num() != Total) return Layer;
