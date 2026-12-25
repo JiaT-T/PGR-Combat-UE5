@@ -53,6 +53,7 @@ private:
         int32 Count = 0;
         bool bHead = false;
         bool bBehind = false;
+        bool bPremultiplied = false;
         FName Action;
         FString Base;
     };
@@ -62,6 +63,7 @@ private:
         float Start = 0.f;
         float End = 0.f;
         float Conversion = 0.f;
+        float Radius = 0.f;
         FString Source;
         TArray<FVector4f> Keys;
     };
@@ -92,6 +94,13 @@ private:
     void LoadOriginalUltimateFinish();
     void UpdateOriginalUltimateFinish(FName Action, float Time, USkeletalMeshComponent* Mesh);
     void RestoreOriginalUltimateOutline();
+    void UpdateUltimateBlade(FName Action, float Time, USkeletalMeshComponent* Mesh);
+    void RestoreUltimateBlade();
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> BladeLight;
+    UPROPERTY(Transient)
+    TMap<int32, TObjectPtr<UMaterialInterface>> SavedBladeOverlays;
+    TWeakObjectPtr<USkeletalMeshComponent> BladeMesh;
     TArray<FUltimateFinishClip> UltimateFinishClips;
     FString ActiveUltimateColor;
     FString ActiveUltimateOutline;

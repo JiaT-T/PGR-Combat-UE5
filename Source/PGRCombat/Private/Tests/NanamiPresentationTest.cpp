@@ -729,6 +729,65 @@ namespace NanamiPresentation
             }
             Do([this]() { Check(!Axe() && Action().IsNone(), TEXT("Ultimates settled")); });
         }
+        void UltimateBlade()
+        {
+            Do([this]() {
+                USkeletalMeshComponent* Mesh = Pawn->GetMesh();
+                const int32 Sword = Mesh->GetMaterialIndex(TEXT("E3BladeMd010011P01"));
+                const int32 Edge = Mesh->GetMaterialIndex(TEXT("E3BladeMd010011P01_001"));
+                const int32 Disk = Mesh->GetMaterialIndex(TEXT("E3AegisMd010011P02"));
+                const APlayerCameraManager* Camera = PC->PlayerCameraManager;
+                if (Sword < 0 || Edge < 0 || Disk < 0 || !Camera)
+                {
+                    Check(false, TEXT("Equipped weapon and training camera required"));
+                    return;
+                }
+                const auto& Post = Camera->GetCameraCacheView().PostProcessSettings;
+                CheckView = [this, Mesh, Camera, Sword, Edge, Disk, Original = Mesh->GetOverlayMaterial(true, Sword),
+                    EdgeBase = Mesh->GetOverlayMaterial(true, Edge), DiskBase = Mesh->GetOverlayMaterial(true, Disk),
+                    Override = bool(Post.bOverride_MotionBlurAmount), Blur = Post.MotionBlurAmount]() {
+                    const auto& P = Camera->GetCameraCacheView().PostProcessSettings;
+                    const float T = Motion->GetActionMontagePosition();
+                    const bool bSwing = Action() == TEXT("Attack51");
+                    if (!bSwing && (!Action().IsNone() || Age() < .25)) return;
+                    const bool bLit = bSwing && T >= 2.12f && T < 4.20f;
+                    const bool bClear = !bSwing || (T > .3f && T < 1.65f) || (T > 4.4f && T < 4.7f);
+                    if (bClear || bLit)
+                    {
+                        UMaterialInterface* Light = Mesh->GetOverlayMaterial(true, Sword);
+                        UMaterialInterface* Second = Mesh->GetOverlayMaterial(true, Edge);
+                        if (bLit)
+                        {
+                            float W = 0.f;
+                            const bool bValid = Light && Light == Second &&
+                                Light->GetScalarParameterValue(FMaterialParameterInfo(TEXT("MaskOffsetW")), W);
+                            if (!bValid || (T < 2.3f && W >= 0.f) || (T > 3.9f && !FMath::IsNearlyEqual(W, .993866f, .001f)))
+                                Check(false, TEXT("Missing or mistimed sword mask"));
+                        }
+                        else if (Light != Original || Second != EdgeBase) Check(false, TEXT("Sword overlay leaked"));
+                        if (Mesh->GetOverlayMaterial(true, Disk) != DiskBase) Check(false, TEXT("Sword affected shield"));
+                    }
+                    if (bLit && (!P.bOverride_MotionBlurAmount || P.MotionBlurAmount != 0.f))
+                        Check(false, TEXT("Unexpected velocity blur on sword close-up"));
+                    if (!bSwing && (P.bOverride_MotionBlurAmount != Override || P.MotionBlurAmount != Blur))
+                        Check(false, TEXT("Camera blur override leaked"));
+                };
+            });
+            for (const bool bStop : {true, false})
+            {
+                Do([this]() { Combat->SetUltimateSP(80); });
+                Tap(EKeys::R, TEXT("Attack51"));
+                Frame(2.45f, bStop ? TEXT("blade-interrupt") : TEXT("blade-lit"));
+                if (bStop) Do([this]() { Motion->StopAction(); });
+                else
+                {
+                    Frame(3.97f, TEXT("blade-eye"));
+                    Frame(4.5f, TEXT("blade-end"));
+                }
+                Idle();
+                Wait(.5);
+            }
+        }
         void UltimatePost() { PlayUltimates(false); }
         void UltimateInterrupt() { PlayUltimates(true); }
 
@@ -2433,6 +2492,7 @@ NANAMI_SHOW_CASE(Rotation)
 NANAMI_SHOW_CASE(AxeImpact)
 NANAMI_SHOW_CASE(AxeImpactCancel)
 NANAMI_SHOW_CASE(UltimateFraming)
+NANAMI_SHOW_CASE(UltimateBlade)
 NANAMI_SHOW_CASE(UltimatePost)
 NANAMI_SHOW_CASE(UltimateInterrupt)
 #undef NANAMI_SHOW_CASE

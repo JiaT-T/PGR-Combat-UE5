@@ -422,6 +422,13 @@ void UTrainingCameraComponent::ApplyAbilityCamera(const ACharacter& Character, F
         }
     }
 
+    // The authored speed lines and radial curves supply the blur. Avoid a
+    // second velocity smear on fast pans, especially at the face close-ups.
+    if (Action == TEXT("Attack51") || Action == TEXT("Attack52"))
+    {
+        View.PostProcessSettings.bOverride_MotionBlurAmount = true;
+        View.PostProcessSettings.MotionBlurAmount = 0.f;
+    }
     View.Location = FMath::Lerp(View.Location, CameraPreviewPosition, CameraPreviewLastWeight);
     View.Rotation = FQuat::Slerp(View.Rotation.Quaternion(), CameraPreviewRotation, CameraPreviewLastWeight).Rotator();
     View.FOV = FMath::Lerp(View.FOV, CameraPreviewHorizontalFov, CameraPreviewLastWeight);

@@ -53,6 +53,7 @@ void ATrainingHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
     if (UltimateSpeedVolume) UltimateSpeedVolume->Destroy();
     if (CombatScreenVolume) CombatScreenVolume->Destroy();
     if (OriginalRadialVolume) OriginalRadialVolume->Destroy();
+    RestoreUltimateBlade();
     RestoreOriginalUltimateOutline();
     if (UltimateColorVolume) UltimateColorVolume->Destroy();
     if (AbilityWidget)
@@ -110,9 +111,17 @@ void ATrainingHUD::LoadUltimateScreenClips()
             Line.ParseIntoArray(Fields, TEXT(","), false);
             // HeadView stores the view-facing particles' measured width and bone-local pivot in metres.
             if (Fields.Num() < 10) continue;
-            const bool bHeadView = Fields[8] == TEXT("HeadView");
-            if (Fields.Num() != (bHeadView ? 14 : 10)) continue;
+            const bool bEmission = Fields[8] == TEXT("HeadEmission");
+            const bool bHeadView = bEmission || Fields[8] == TEXT("HeadView");
+            const bool bTimed = Fields[8] == TEXT("Screen") && Fields.Num() == 11;
+            if (Fields.Num() != (bHeadView ? 14 : bTimed ? 11 : 10)) continue;
             FUltimateScreenClip Clip;
+            Clip.bPremultiplied = bEmission;
+            if (bTimed)
+            {
+                Clip.SampleRate = FCString::Atof(*Fields[10]);
+                if (!(Clip.SampleRate > 0.f)) continue;
+            }
             Clip.Action = Action;
             Clip.Base = Fields[0];
             if (Clip.Base.IsEmpty() || Clip.Base.Contains(TEXT(".")) || Clip.Base.Contains(TEXT("/")) || Clip.Base.Contains(FString::Chr(92))) continue;
@@ -218,7 +227,7 @@ void ATrainingHUD::LoadOriginalRadials()
         if (Line.IsEmpty() || Line.StartsWith(TEXT("#"))) continue;
         TArray<FString> A;
         Line.ParseIntoArray(A, TEXT(","), false);
-        if (A.Num() != 10) continue;
+        if (A.Num() != 10 && A.Num() != 11) continue;
         const FName Action(*A[0]);
         const float Start = FCString::Atof(*A[1]), End = FCString::Atof(*A[2]), Conversion = FCString::Atof(*A[3]);
         if (!(End > Start) || !(Conversion > 0.f) || (Action != TEXT("Attack51") && Action != TEXT("Attack52"))) continue;
@@ -228,6 +237,7 @@ void ATrainingHUD::LoadOriginalRadials()
         {
             Clip = &OriginalRadialClips.AddDefaulted_GetRef();
             Clip->Action = Action; Clip->Start = Start; Clip->End = End; Clip->Conversion = Conversion; Clip->Source = Source;
+            if (A.Num() == 11) Clip->Radius = FMath::Clamp(FCString::Atof(*A[10]), 0.f, 1.f);
         }
         Clip->Keys.Emplace(FCString::Atof(*A[6]), FCString::Atof(*A[7]), FCString::Atof(*A[8]), FCString::Atof(*A[9]));
     }
@@ -276,6 +286,7 @@ void ATrainingHUD::SetOriginalRadial(FName Action, float Time)
         Raw = Span > UE_SMALL_NUMBER ? FMath::CubicInterp(A.Y, A.W * Span, B.Y, B.Z * Span, (T - A.X) / Span) : B.Y;
         break;
     }
+    OriginalRadialMID->SetScalarParameterValue(TEXT("SourceRadius"), C->Radius);
     OriginalRadialMID->SetScalarParameterValue(TEXT("SourceStep"), FMath::Clamp(Raw * C->Conversion, 0.f, .125f));
     OriginalRadialVolume->BlendWeight = 1.f;
     if (ActiveOriginalRadial != C->Source)
@@ -292,6 +303,7 @@ void ATrainingHUD::ClearUltimateScreenState()
     if (UltimateColorVolume) UltimateColorVolume->BlendWeight = 0.f;
     ActiveOriginalRadial.Reset();
     ActiveUltimateColor.Reset();
+    if (!SavedBladeOverlays.IsEmpty()) RestoreUltimateBlade();
     if (UltimateOutlineMesh.IsValid() || !UltimateOutlineMIDs.IsEmpty()) RestoreOriginalUltimateOutline();
 }
 
@@ -322,7 +334,8 @@ void ATrainingHUD::DrawHUD()
     }
     if (!bUltimateScreenLoaded) LoadUltimateScreenClips();
     if (Canvas->SizeX <= 0 || Canvas->SizeY <= 0) return;
-    const float Time = Montage->GetPosition();
+    // Avoid missing a sample at an authored boundary after float accumulation.
+    const float Time = Montage->GetPosition() + .00001f;
     SetOriginalRadial(Action, Time);
     UpdateOriginalUltimateFinish(Action, Time, Mesh);
     const FVector2D View(Canvas->SizeX, Canvas->SizeY);
@@ -407,7 +420,9 @@ void ATrainingHUD::DrawHUD()
             Pos = Center - Size * .5;
         }
         FCanvasTileItem Item(Pos, Texture->GetResource(), Size, UV + Inset, UV + FVector2D(1.f / ScreenGrid) - Inset, FLinearColor(1, 1, 1, Clip.Opacity));
-        Item.BlendMode = SE_BLEND_Translucent;
+        // Black/white particle captures retain emitted RGB and transmittance
+        // separately. Straight alpha would tint and darken the skin underneath.
+        Item.BlendMode = Clip.bPremultiplied ? SE_BLEND_AlphaComposite : SE_BLEND_Translucent;
         Canvas->DrawItem(Item);
 #if WITH_DEV_AUTOMATION_TESTS
         TraceDraw(Clip, Name, Cell);

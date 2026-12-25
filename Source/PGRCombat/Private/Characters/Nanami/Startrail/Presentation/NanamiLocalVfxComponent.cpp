@@ -456,7 +456,7 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
         }
         else if (bEnteringAxe && Cues[I].Action == TEXT("Attack52") && Cues[I].Clip != TEXT("Attack52_Impact"))
         {
-            // The four opening cues land 30–120 ms into Attack52. Leave Impact for the cast.
+            // All four opening cues start on frame zero. Leave Impact for the cast.
             PrefetchClip(Cues[I].Clip);
         }
     }
@@ -644,7 +644,9 @@ TUniquePtr<UNanamiLocalVfxComponent::FClip> UNanamiLocalVfxComponent::ReadClip(c
     // Atk52 的 Remaining 子树在第 308 帧才结束。原包中两种大招爆发的生命周期上限都是 7 秒。
     const bool bUltimateBurst = ClipName == TEXT("Attack51_Burst") || ClipName == TEXT("Attack52_Impact");
     const bool bAffix = ClipName == TEXT("FxZhiyePodun") || ClipName == TEXT("FxTongyongJianfang");
-    const int32 MaxFrames = ClipName == StarField ? 12 * 60 : bAffix ? 5 * 60 : (bUltimateBurst ? 7 * 60 : 240);
+    // WeaponBone2 keeps emitting until the frame-90 cut to the sword burst.
+    const int32 MaxFrames = ClipName == StarField ? 12 * 60 : bAffix ? 5 * 60 :
+        bUltimateBurst ? 7 * 60 : ClipName == TEXT("Attack51_Weapon") ? 270 : 240;
     if (Magic != 0x31584650 || NumLayers < 1 || NumLayers > 64 || NumFrames < 1 || NumFrames > MaxFrames)
     {
         return nullptr;
@@ -953,6 +955,7 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
 void UNanamiLocalVfxComponent::ApplyFrame(FPlayback& Effect, int32 Frame) const
 {
     const FClip& Clip = *Effect.Clip;
+    if (!Clip.Offsets.IsValidIndex(Frame)) return;
     FMemoryReader Reader(Clip.Bytes);
     auto* ImpactBloom = IsAxeImpact(Effect.Cue.Clip) ? GetWorld()->GetSubsystem<UTrainingBloomSubsystem>() : nullptr;
     int32 Visible = 0;
@@ -1421,6 +1424,13 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
         }
         else if (Fx.Cue.Clip == StarField && FieldSource.IsValid())
             Fx.Age = GetWorld()->GetTimeSeconds() - FieldSource->GetFieldStart();
+        else if (bLive && Fx.MontageId == PlannedMontageId && Fx.Cue.bActionBound &&
+            (Fx.Cue.Action == TEXT("Attack51") || Fx.Cue.Action == TEXT("Attack52")))
+        {
+            // Keep attached layers on the pose clock through pauses and hit stop.
+            // The two world-space bursts continue independently after the cast.
+            Fx.Age = FMath::Max(0.f, Current->GetPosition() - PlannedSectionStart - Fx.Cue.Seconds + .00001f);
+        }
         else
             Fx.Age += DeltaTime;
         const int32 Frame = FMath::FloorToInt(Fx.Age * 60.0 + 1e-5);
@@ -1501,7 +1511,9 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
         for (int32 I = 0; I < Pending.Num();)
         {
             const FCue& Cue = Pending[I];
-            if (Seconds < Cue.Seconds)
+            const bool bUltimate = Cue.Action == TEXT("Attack51") || Cue.Action == TEXT("Attack52");
+            const float Elapsed = Seconds - Cue.Seconds + (bUltimate ? .00001f : 0.f);
+            if (Elapsed < 0.f)
             {
                 ++I;
                 continue;
@@ -1522,7 +1534,7 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
                 Pending.RemoveAt(I);
                 continue;
             }
-            StartCue(Cue, PlannedMontageId, FMath::Clamp(Seconds - Cue.Seconds, 0.f, 1.f / 30.f));
+            StartCue(Cue, PlannedMontageId, bUltimate && Cue.bActionBound ? Elapsed : FMath::Min(Elapsed, 1.f / 30.f));
             if (!Active.IsEmpty() && Active.Last().LastFrame == INDEX_NONE)
             {
                 ApplyFrame(Active.Last(), FMath::FloorToInt(Active.Last().Age * 60.0));

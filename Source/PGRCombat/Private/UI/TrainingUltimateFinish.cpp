@@ -11,6 +11,11 @@
 
 void ATrainingHUD::LoadOriginalUltimateFinish()
 {
+    if (auto* Base = LoadObject<UMaterialInterface>(nullptr,
+        TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateWeapon/M_FxR5YongyechaoM110129.M_FxR5YongyechaoM110129")))
+    {
+        BladeLight = UMaterialInstanceDynamic::Create(Base, this);
+    }
     TArray<FString> Lines;
     const FString Path = FPaths::Combine(UltimateScreenDirectory(), TEXT("OriginalColorOutline.tsv"));
     if (!FFileHelper::LoadFileToStringArray(Lines, *Path)) return;
@@ -54,9 +59,62 @@ void ATrainingHUD::RestoreOriginalUltimateOutline()
     }
     UltimateOutlineMesh.Reset(); UltimateOutlineMIDs.Reset(); SavedOutlineOverlays.Reset(); UltimateNormalOutlineWidths.Reset(); ActiveUltimateOutline.Reset();
 }
+void ATrainingHUD::RestoreUltimateBlade()
+{
+    if (auto* Mesh = BladeMesh.Get())
+    {
+        for (const auto& Prior : SavedBladeOverlays)
+        {
+            if (Mesh->GetOverlayMaterial(true, Prior.Key) == BladeLight)
+                Mesh->SetOverlayMaterial(Prior.Value, true, Prior.Key);
+        }
+    }
+    UE_LOG(LogTemp, Verbose, TEXT("PGR_ULT_BLADE restored slots=%d"), SavedBladeOverlays.Num());
+    SavedBladeOverlays.Reset();
+    BladeMesh.Reset();
+}
+
+void ATrainingHUD::UpdateUltimateBlade(FName Action, float Time, USkeletalMeshComponent* Mesh)
+{
+    // 13083705, FxR5YongyechaoAtk5101MA. The common 5102MA binder is disabled.
+    constexpr float Start = 36.f / 20.f;
+    constexpr float FadeIn = 2.f;
+    constexpr float Hold = .5f;
+    const float Age = Time - Start;
+    const bool bShow = Mesh && BladeLight && Action == TEXT("Attack51") && Age >= 0.f && Age < FadeIn + Hold;
+    if ((!bShow || BladeMesh.Get() != Mesh) && !SavedBladeOverlays.IsEmpty()) RestoreUltimateBlade();
+    if (!bShow) return;
+
+    if (BladeMesh.Get() != Mesh)
+    {
+        BladeMesh = Mesh;
+        const auto Prior = Mesh->GetComponentMaterialSlotsOverlayMaterial();
+        // WeaponCase1 is split into two material slots in SK_NanamiEquipped.
+        for (const FName Slot : {FName(TEXT("E3BladeMd010011P01")), FName(TEXT("E3BladeMd010011P01_001"))})
+        {
+            const int32 I = Mesh->GetMaterialIndex(Slot);
+            if (I == INDEX_NONE) continue;
+            SavedBladeOverlays.Add(I, Prior.IsValidIndex(I) ? Prior[I] : nullptr);
+            Mesh->SetOverlayMaterial(BladeLight, true, I);
+        }
+        UE_LOG(LogTemp, Verbose, TEXT("PGR_ULT_BLADE 13083705 start=%.4f slots=%d"), Time, SavedBladeOverlays.Num());
+    }
+
+    // Unity _MaskTex_ST.w. Key slopes are per normalized second. CubicInterp
+    // takes tangents in the segment's local parameter, so scale by its span.
+    const float U = FMath::Min(Age / FadeIn, 1.f);
+    constexpr float Knot = .3419073f;
+    const float Offset = U < Knot
+        ? FMath::CubicInterp(-1.606134f, 4.4237447f * Knot, -.09362352f, 3.0381157f * Knot, U / Knot)
+        : FMath::CubicInterp(-.09362352f, 3.0381157f * (1.f - Knot), .99386597f,
+            1.6524867f * (1.f - Knot), (U - Knot) / (1.f - Knot));
+    BladeLight->SetScalarParameterValue(TEXT("MaskOffsetW"), Offset);
+}
+
 void ATrainingHUD::UpdateOriginalUltimateFinish(FName Action, float Time, USkeletalMeshComponent* Mesh)
 {
     if (FParse::Param(FCommandLine::Get(), TEXT("PGRDisableOriginalUltimateFinish"))) return;
+    UpdateUltimateBlade(Action, Time, Mesh);
     if (!UltimateColorVolume && GetWorld() && !UltimateFinishClips.IsEmpty())
     {
         if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Characters/Nanami/Startrail/VFX/UltimateScreen/M_OriginalUltimateColor.M_OriginalUltimateColor")))
