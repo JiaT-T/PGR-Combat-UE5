@@ -3,7 +3,6 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/PointLightComponent.h"
 #include "Motion/CombatMotionComponent.h"
-#include "Motion/PGRAnimNotify_WorldNiagaraOnce.h"
 #include "Combat/CombatComponent.h"
 #include "Combat/NanamiActionAudio.h"
 #include "Combat/NanamiFormComponent.h"
@@ -490,21 +489,6 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
         PlannedSectionStart = ActionId == TEXT("YellowHold") ? 0.f : Playback.StartPosition;
         SetComponentTickEnabled(true);
     }
-}
-
-// 只在新首段已被当前角色接管时拦截旧 Niagara，避免同一刀出现两套。
-bool UNanamiLocalVfxComponent::ReplacesEffectNotify(const USkeletalMeshComponent& Mesh,
-    const UAnimSequenceBase& Animation, const UAnimNotify& Notify) const
-{
-    // The cue table stays cached between attacks. Only the live replacement owns this notify.
-    auto* Anim = PlannedAnim.Get();
-    const auto* Instance = Anim ? Anim->GetMontageInstanceForID(PlannedMontageId) : nullptr;
-    return CharacterMesh.Get() == &Mesh && Anim == Mesh.GetAnimInstance() &&
-        Instance && Instance->IsActive() && Instance->Montage.Get() == &Animation &&
-        Animation.GetFName() == FName(TEXT("AM_EquippedAttack01")) &&
-        Notify.IsA<UPGRAnimNotify_WorldNiagaraOnce>() &&
-        Cues.ContainsByPredicate([](const FCue& Cue) { return Cue.Action == TEXT("Attack01") && Cue.Clip == TEXT("Attack01"); }) &&
-        FPaths::FileExists(DataPath(TEXT("Attack01.pgrfx")));
 }
 
 // 加载本机预览 cue，允许按录像微调时间和挂点而无需重建角色资产。
