@@ -286,6 +286,16 @@ namespace NanamiPresentation
         }
         void Stand()
         {
+            Do([this]() {
+                auto* Mesh = Pawn->GetMesh();
+                const FName Toe(TEXT("Bip001RToe0"));
+                const FName Tip(TEXT("BoneRToe0"));
+                // The two siblings are aligned in the base idle. The old
+                // equipped animation twisted the front of the shoe by 28°.
+                Check(Mesh->GetBoneIndex(Toe) != INDEX_NONE && Mesh->GetBoneIndex(Tip) != INDEX_NONE &&
+                    Mesh->GetSocketQuaternion(Toe).AngularDistance(Mesh->GetSocketQuaternion(Tip)) <
+                        FMath::DegreesToRadians(10.f), TEXT("Right toe follows the idle foot"));
+            });
             Wait(8.);
             Do([this]() { Check(!Anim->bPlayingRunStop, TEXT("No rest by default")); });
         }
