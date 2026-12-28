@@ -142,6 +142,33 @@ namespace
         return FImageUtils::CreateTexture2DFromImage(Image);
     }
 
+    bool UseAxeSourceCut()
+    {
+        static const bool bEnabled = !FParse::Param(FCommandLine::Get(), TEXT("PGRFlatAxeCut"));
+        return bEnabled;
+    }
+
+    // Local source clock alignment in 30 Hz samples. Leave gameplay, the
+    // camera, the eye flash and the following cross burst on their own clocks.
+    float AxeCutSample(bool bSlash, float Time)
+    {
+        const float F = 30.f*(Time-2.10f);
+        if (bSlash)
+        {
+            // Clip starts in the narrow interval before the first full-width stroke.
+            if (F < 3.f) return FMath::Max(0.f,6.f*(F-2.f));
+            if (F < 10.f) return 6.f+(F-3.f)*4.5f/7.f;
+            if (F < 12.f) return 10.5f+(F-10.f)*1.25f;
+            if (F < 24.f) return 13.f+(F-12.f)*.45f;
+            return 18.4f+(F-24.f)*1.12f;
+        }
+        if (F < 11.f) return 1.f+F*9.f/11.f;
+        if (F < 19.f) return F-1.f;
+        if (F < 22.f) return 18.f+(F-19.f)*2.f/3.f;
+        if (F < 30.f) return 20.f+(F-22.f)*1.25f;
+        return F;
+    }
+
     // Native-resolution title renders use the same source clock as the screen clips.
     // Axe packs the central 2000x900 of 3200x1440. Sword stops before the final flash.
     struct FTitleStrip
@@ -212,6 +239,18 @@ void ATrainingHUD::LoadUltimateScreenClips()
                 static const bool bFullEyeFlash = FParse::Param(FCommandLine::Get(), TEXT("PGRFullEyeFlash"));
                 const bool bFitEye = !bFullEyeFlash && Clip.bPremultiplied && Action == TEXT("Attack52")
                     && Clip.Base == TEXT("head") && FMath::IsNearlyEqual(Clip.SampleRate, 60.f);
+                const bool bSlash = UseAxeSourceCut() && Action == TEXT("Attack52") && Clip.Base == TEXT("slash");
+                if (bSlash)
+                {
+                    // f2fb50b46ce3ed42 / FxR5YongyechaoAtk52Pingmu, Start/01test.
+                    // Dg01, Dg02Bian and Dg01Mask on paired black/white captures.
+                    // The separately sampled masked edge supplies the local glow.
+                    Clip.Base = TEXT("AxeDg");
+                    Clip.bPremultiplied = true;
+                    Clip.Start = 2.16f;
+                    Clip.End = 3.04f;
+                    Clip.Scale = 1.f;
+                }
                 if (bFitEye)
                 {
                     // Local to this overlay. Preserve the combat, camera and montage clocks.
@@ -429,11 +468,14 @@ void ATrainingHUD::DrawHUD()
     {
         if (Clip.Action != Action || Time < Clip.Start || Time >= Clip.End) continue;
         const float Phase = (Time - Clip.Start) / (Clip.End - Clip.Start);
-        const int32 Index = FMath::Clamp(FMath::RoundToInt(Clip.SampleRate * FMath::Lerp(Clip.SourceStart, Clip.SourceEnd, Phase)), Clip.First, Clip.First + Clip.Count - 1) - Clip.First;
+        const bool bSlash = Clip.Base == TEXT("AxeDg");
+        const bool bCut = UseAxeSourceCut() && Action == TEXT("Attack52") && (bSlash || Clip.Base == TEXT("main"));
+        const float Sample = bCut ? AxeCutSample(bSlash,Time) : Clip.SampleRate * FMath::Lerp(Clip.SourceStart, Clip.SourceEnd, Phase);
+        const int32 Index = FMath::Clamp(FMath::RoundToInt(Sample), Clip.First, Clip.First + Clip.Count - 1) - Clip.First;
         FString Name = FString::Printf(TEXT("%s-%d.png"), *Clip.Base, Index / FramesPerAtlas);
         UTexture2D* Texture = UltimateScreenTextures.FindRef(Name);
         int32 Cell = Index % FramesPerAtlas;
-        float ScreenScale = Clip.Scale;
+        float ScreenScale = bCut && !bSlash ? 1.94f : Clip.Scale;
         for (const FTitleStrip& Strip : TitleStrips)
         {
             const int32 Frame = Clip.First + Index - Strip.First;
@@ -493,7 +535,8 @@ void ATrainingHUD::DrawHUD()
             }
             Pos = Center - Size * .5;
         }
-        FCanvasTileItem Item(Pos, Texture->GetResource(), Size, UV + Inset, UV + FVector2D(1.f / ScreenGrid) - Inset, FLinearColor(1, 1, 1, Clip.Opacity));
+        const float TitleGain = bCut && !bSlash ? FMath::Lerp(.61f,1.f,FMath::SmoothStep(2.38f,2.48f,Time)) : 1.f;
+        FCanvasTileItem Item(Pos, Texture->GetResource(), Size, UV + Inset, UV + FVector2D(1.f / ScreenGrid) - Inset, FLinearColor(TitleGain, TitleGain, TitleGain, Clip.Opacity));
         // Black/white particle captures retain emitted RGB and transmittance
         // separately. Straight alpha would tint and darken the skin underneath.
         Item.BlendMode = Clip.bPremultiplied ? SE_BLEND_AlphaComposite : SE_BLEND_Translucent;

@@ -5,6 +5,12 @@
 #include "Combat/CombatComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Materials/Material.h"
 #include "GameFramework/Character.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/CommandLine.h"
@@ -24,6 +30,15 @@ constexpr const TCHAR* FringeSlot = TEXT("R5YongyechaoMd010011Hair");
 constexpr int32 UltimateLightIndex = 16;
 // CPD 20..23: head pivot in cm and Attack52 fringe blend on the render mesh.
 constexpr int32 AxeFringeIndex = 20;
+// 24/25 are scene options. The last two float4s carry our light-space transform.
+// 9d5f53999f6c09ca, XCharShadowMap 233405661441009710. Unity m -> UE cm.
+constexpr int32 ShadowEyeIndex = 28;
+constexpr int32 ShadowRayIndex = 32;
+constexpr float ShadowWidth = 216.f;
+constexpr float ShadowFar = 213.f;
+constexpr float ShadowDistance = 100.f;
+constexpr float ShadowOffsetZ = 17.f;
+constexpr float ShadowYaw = 17.f;
 constexpr float CharLightShotLength = 560.f / 60.f;
 
 // de2801449e6f6ad7, Attack51 character-light clip -3139299721282270396.
@@ -116,7 +131,7 @@ USkeletalMeshComponent* AddLayer(AActor& Owner, USkeletalMeshComponent& Source, 
     return Layer;
 }
 
-void SelectSections(USkeletalMeshComponent& Target, int32 SlotA, int32 SlotB)
+void SelectSections(USkeletalMeshComponent& Target, int32 SlotA, int32 SlotB, const TArray<int32>* CastSlots = nullptr)
 {
     const FSkeletalMeshRenderData* Data = Target.GetSkeletalMeshAsset()->GetResourceForRendering();
     if (!Data) return;
@@ -130,7 +145,7 @@ void SelectSections(USkeletalMeshComponent& Target, int32 SlotA, int32 SlotB)
             int32 Effective = Material;
             if (Info && Info->LODMaterialMap.IsValidIndex(Sec) && Info->LODMaterialMap[Sec] != INDEX_NONE)
                 Effective = Info->LODMaterialMap[Sec];
-            Target.ShowMaterialSection(Material, Sec, Effective == SlotA || Effective == SlotB, Lod);
+            Target.ShowMaterialSection(Material, Sec, CastSlots ? CastSlots->Contains(Effective) : (Effective == SlotA || Effective == SlotB), Lod);
         }
     }
 }
@@ -138,9 +153,24 @@ void SelectSections(USkeletalMeshComponent& Target, int32 SlotA, int32 SlotB)
 
 UNanamiFaceLightingComponent::UNanamiFaceLightingComponent()
 {
-    if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiFringeDepth")))
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiShadowCaster")))
     {
-        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Fringe(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiFringeDepth.M_NanamiFringeDepth"));
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Caster(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiShadowCaster.M_NanamiShadowCaster"));
+        ShadowCasterMaterial = Caster.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiIrisDepth")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Iris(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiIrisDepth.M_NanamiIrisDepth"));
+        IrisDepthMaterial = Iris.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiHairHET")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Hair(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiHairHET.M_NanamiHairHET"));
+        HairHETMaterial = Hair.Object;
+    }
+    if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiBrowDepth")))
+    {
+        static const ConstructorHelpers::FObjectFinder<UMaterialInterface> Fringe(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/M_NanamiBrowDepth.M_NanamiBrowDepth"));
         FringeDepthMaterial = Fringe.Object;
     }
     if (FPackageName::DoesPackageExist(TEXT("/Game/Rendering/Nanami/Fidelity/Layers/MI_NanamiFaceFringeReceiver")))
@@ -205,7 +235,10 @@ void UNanamiFaceLightingComponent::BeginPlay()
 
     if (!FParse::Param(FCommandLine::Get(), TEXT("PGRNoUltimateFaceLight")))
         Combat = GetOwner()->FindComponentByClass<UCombatComponent>();
+    bUseSceneKey = !FParse::Param(FCommandLine::Get(), TEXT("PGRStaticSceneKey"));
     CreateFringeLayers(*Mesh);
+    if (ShadowCasterMaterial && !FParse::Param(FCommandLine::Get(), TEXT("PGRNoSelfShadow")))
+        CreateShadowMap(*Mesh);
     PoseHandle = Mesh->RegisterOnBoneTransformsFinalizedDelegate(
         FOnBoneTransformsFinalizedMultiCast::FDelegate::CreateUObject(this, &UNanamiFaceLightingComponent::UpdateFaceAxes));
     UpdateFaceAxes();
@@ -217,31 +250,144 @@ void UNanamiFaceLightingComponent::CreateFringeLayers(USkeletalMeshComponent& Me
     const int32 H = Mesh.GetMaterialIndex(FName(FringeSlot));
     const int32 F = Mesh.GetMaterialIndex(FName(FaceSlot));
     const int32 E = Mesh.GetMaterialIndex(FName(EyeSlot));
-    if (!FringeDepthMaterial || !FaceReceiverMaterial || !EyeReceiverMaterial || H < 0 || F < 0 || E < 0)
+    if (!FringeDepthMaterial || !IrisDepthMaterial || !HairHETMaterial || !FaceReceiverMaterial || !EyeReceiverMaterial || H < 0 || F < 0 || E < 0)
     {
         UE_LOG(LogTemp, Warning, TEXT("PGR_FACE: unresolved materials or slots (hair/face/eye %d/%d/%d)"), H, F, E);
         return;
     }
     const float Brow = ReadWeight(TEXT("PGRFaceBrow="), .43f);
     const float Lash = ReadWeight(TEXT("PGRFaceLash="), .35f);
-    const float Shade = ReadWeight(TEXT("PGRFaceShadow="), .26f);
     EyeThroughWeight = ReadWeight(TEXT("PGRFaceEye="), .27f);
-    if (Brow + Lash + Shade + EyeThroughWeight <= 0.f) return;
+    if (Brow + Lash + EyeThroughWeight <= 0.f) return;
 
-    FringeDepthMesh = AddLayer(*GetOwner(), Mesh, TEXT("NanamiFringeDepth"), true);
-    FringeDepthMesh->SetMaterial(H, FringeDepthMaterial);
-    SelectSections(*FringeDepthMesh, H, INDEX_NONE);
+    // XHairEyeTransparent: rasterize the actual two eye masks, including
+    // expression deformation. 241 is reserved for the speed background.
+    FringeDepthMesh = AddLayer(*GetOwner(), Mesh, TEXT("NanamiBrowDepth"), true);
+    FringeDepthMesh->SetMaterial(F, FringeDepthMaterial);
+    SelectSections(*FringeDepthMesh, F, INDEX_NONE);
+    IrisDepthMesh = AddLayer(*GetOwner(), Mesh, TEXT("NanamiIrisDepth"), true);
+    IrisDepthMesh->SetCustomDepthStencilValue(NanamiFringeStencil + 1);
+    IrisDepthMesh->SetMaterial(E, IrisDepthMaterial);
+    SelectSections(*IrisDepthMesh, E, INDEX_NONE);
 
+    // The unmasked skin sits 0.25 mm behind the stencil layer. Eyelids
+    // must occlude a covered iris, even on partial or asymmetric blinks.
+    FaceOccluder = AddLayer(*GetOwner(), Mesh, TEXT("NanamiEyeOccluder"), true);
+    FaceOccluder->SetCustomDepthStencilValue(241);
+    auto* Blocker = FaceOccluder->CreateDynamicMaterialInstance(F, FringeDepthMaterial);
+    Blocker->SetScalarParameterValue(TEXT("OpaqueBlocker"), 1.f);
+    SelectSections(*FaceOccluder, F, INDEX_NONE);
+
+    // Restore the occluded surfaces in those pixels, then draw HairHET using
+    // its own albedo, HEAO and SrcAlpha/OneMinusSrcAlpha. The main opaque hair
+    // already wrote the closest depth, so hidden hair cannot accumulate.
     FaceReceiverMesh = AddLayer(*GetOwner(), Mesh, TEXT("NanamiFringeReceivers"), false);
-    UMaterialInstanceDynamic* Face = FaceReceiverMesh->CreateDynamicMaterialInstance(F, FaceReceiverMaterial);
-    Face->SetScalarParameterValue(TEXT("BrowThrough"), Brow);
-    Face->SetScalarParameterValue(TEXT("LashThrough"), Lash);
-    Face->SetScalarParameterValue(TEXT("FringeShadow"), Shade);
+    FaceReceiverMesh->CreateDynamicMaterialInstance(F, FaceReceiverMaterial);
     EyeReceiver = FaceReceiverMesh->CreateDynamicMaterialInstance(E, EyeReceiverMaterial);
-    EyeReceiver->SetScalarParameterValue(TEXT("IrisThrough"), EyeThroughWeight);
-    SelectSections(*FaceReceiverMesh, Brow + Lash + Shade > 0.f ? F : INDEX_NONE, EyeThroughWeight > 0.f ? E : INDEX_NONE);
-    FaceReceiverMesh->SetTranslucentSortPriority(-1);
-    UE_LOG(LogTemp, Display, TEXT("PGR_FACE: fringe=%d face=%d eye=%d brow=%.3f lash=%.3f iris=%.3f shadow=%.3f"), H,F,E,Brow,Lash,EyeThroughWeight,Shade);
+    SelectSections(*FaceReceiverMesh, F, E);
+    FaceReceiverMesh->SetTranslucentSortPriority(-2);
+    HairHETMesh = AddLayer(*GetOwner(), Mesh, TEXT("NanamiHairHET"), false);
+    TransparentHair = HairHETMesh->CreateDynamicMaterialInstance(H, HairHETMaterial);
+    TransparentHair->SetScalarParameterValue(TEXT("BrowThrough"), (Brow+Lash)*.5f);
+    TransparentHair->SetScalarParameterValue(TEXT("IrisThrough"), EyeThroughWeight);
+    SelectSections(*HairHETMesh, H, INDEX_NONE);
+    HairHETMesh->SetTranslucentSortPriority(-1);
+    UE_LOG(LogTemp, Display, TEXT("PGR_FACE: HET hair=%d face=%d eye=%d brow=%.3f iris=%.3f"), H,F,E,(Brow+Lash)*.5f,EyeThroughWeight);
+}
+
+// 24a02e35a5c51983 Scene00001Exb. XFixedCharacterLightDir=0.
+// Use the view yaw as the non-fixed reference. The two action clips override it.
+FVector UNanamiFaceLightingComponent::SceneKey() const
+{
+    const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    const float ViewYaw = PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraRotation().Yaw : 0.f;
+    return -FRotator(-30., ViewYaw + 148.1, 0.).Vector();
+}
+
+void UNanamiFaceLightingComponent::CreateShadowMap(USkeletalMeshComponent& Mesh)
+{
+    FollowIndex = Mesh.GetBoneIndex(TEXT("Bip001Pelvis"));
+    if (FollowIndex == INDEX_NONE) return;
+    TArray<int32> CastSlots, ReceiveSlots;
+    // This mesh also has the separate E3 weapon prefabs. Restrict this pass
+    // to the R5 body. The prefab hides the eye and face from casting only.
+    for (int32 Slot = 0; Slot < Mesh.GetNumMaterials(); ++Slot)
+    {
+        UMaterialInterface* Interface = Mesh.GetMaterial(Slot);
+        if (!Interface || !Interface->GetMaterial()) continue;
+        const FString Name = Interface->GetMaterial()->GetName();
+        const bool bCommon = Name == TEXT("M_FidelityArmor") || Name == TEXT("M_FidelityClothAlpha")
+            || Name == TEXT("M_FidelityHair") || Name == TEXT("M_FidelityUpper") || Name == TEXT("M_FidelityBody");
+        if (bCommon || Name == TEXT("M_FidelitySun") || Name == TEXT("M_FidelityNebula"))
+            CastSlots.Add(Slot);
+        if (bCommon || Name == TEXT("M_FidelityFace"))
+            ReceiveSlots.Add(Slot);
+    }
+    if (CastSlots.IsEmpty() || ReceiveSlots.IsEmpty()) return;
+    // A depth-only copy avoids reading back our own target, including on the hair.
+    ShadowCaster = AddLayer(*GetOwner(), Mesh, TEXT("NanamiShadowCaster"), false);
+    ShadowCaster->SetVisibleInSceneCaptureOnly(true);
+    ShadowCaster->SetRenderInDepthPass(true);
+    for (int32 Slot : CastSlots)
+        ShadowCaster->SetMaterial(Slot, ShadowCasterMaterial);
+    SelectSections(*ShadowCaster, INDEX_NONE, INDEX_NONE, &CastSlots);
+
+    // Use a per-character linear depth texture instead of packing depth in RGBA8.
+    // UseCustomResolution is false on the prefab. 1024 is a UE choice.
+    ShadowDepth = NewObject<UTextureRenderTarget2D>(this);
+    ShadowDepth->ClearColor = FLinearColor(ShadowFar,0.f,0.f,0.f);
+    ShadowDepth->Filter = TF_Nearest;
+    ShadowDepth->InitCustomFormat(1024,1024,PF_R32_FLOAT,true);
+    ShadowDepth->UpdateResourceImmediate(true);
+    ShadowView = NewObject<USceneCaptureComponent2D>(GetOwner(),TEXT("NanamiShadowView"));
+    ShadowView->SetAbsolute(true,true,true);
+    ShadowView->TextureTarget = ShadowDepth;
+    ShadowView->CaptureSource = SCS_SceneDepth;
+    ShadowView->ProjectionType = ECameraProjectionMode::Orthographic;
+    ShadowView->OrthoWidth = ShadowWidth;
+    ShadowView->bUseCustomProjectionMatrix = true;
+    ShadowView->CustomProjectionMatrix = FReversedZOrthoMatrix(ShadowWidth*.5f,ShadowWidth*.5f,1.f/ShadowFar,0.f);
+    ShadowView->bAutoCalculateOrthoPlanes = false;
+    ShadowView->bUpdateOrthoPlanes = false;
+    ShadowView->bCaptureEveryFrame = true;
+    ShadowView->bCaptureOnMovement = false;
+    ShadowView->ShowFlags.SetLighting(false);
+    ShadowView->ShowFlags.SetPostProcessing(false);
+    ShadowView->ShowFlags.SetTemporalAA(false);
+    ShadowView->ShowFlags.SetMotionBlur(false);
+    ShadowView->ShowFlags.SetAtmosphere(false);
+    ShadowView->ShowFlags.SetFog(false);
+    ShadowView->ShowFlags.SetTranslucency(false);
+    ShadowView->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    ShadowView->ShowOnlyComponent(ShadowCaster);
+    ShadowView->RegisterComponent();
+
+    static const FName MapName(TEXT("NanamiDepthMap"));
+    for (int32 Slot : ReceiveSlots)
+        if (UMaterialInstanceDynamic* MID = Mesh.CreateDynamicMaterialInstance(Slot))
+            MID->SetTextureParameterValue(MapName, ShadowDepth);
+    if (FaceReceiverMesh)
+        if (auto* Face = Cast<UMaterialInstanceDynamic>(FaceReceiverMesh->GetMaterial(Mesh.GetMaterialIndex(FName(FaceSlot)))))
+            Face->SetTextureParameterValue(MapName, ShadowDepth);
+    UE_LOG(LogTemp, Display, TEXT("Nanami shadow follow=%d casters=%d receivers=%d size=%d sceneKey=%d"),
+        FollowIndex, CastSlots.Num(), ReceiveSlots.Num(), ShadowDepth->SizeX, bUseSceneKey);
+}
+
+void UNanamiFaceLightingComponent::UpdateShadowMap(USkeletalMeshComponent& Mesh)
+{
+    if (!ShadowView) return;
+    const FVector Center = Mesh.GetBoneTransform(FollowIndex).GetLocation() + FVector(0,0,ShadowOffsetZ);
+    const FVector Key = CharacterKey.IsZero() ? SceneKey() : CharacterKey;
+    const FVector Ray = (-Key).RotateAngleAxis(ShadowYaw,FVector::UpVector);
+    const FVector Eye = Center - ShadowDistance * Ray;
+    ShadowView->SetWorldLocationAndRotation(Eye,Ray.Rotation());
+    const auto Publish = [&](USkeletalMeshComponent& Target)
+    {
+        Target.SetCustomPrimitiveDataVector4(ShadowEyeIndex,FVector4(Eye,1.));
+        Target.SetCustomPrimitiveDataVector4(ShadowRayIndex,FVector4(Ray,1.));
+    };
+    Publish(Mesh);
+    if (FaceReceiverMesh) Publish(*FaceReceiverMesh);
 }
 
 void UNanamiFaceLightingComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -249,11 +395,17 @@ void UNanamiFaceLightingComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
     if (USkeletalMeshComponent* Mesh = RenderMesh.Get())
     {
         Mesh->UnregisterOnBoneTransformsFinalizedDelegate(PoseHandle);
-        if (LightInstance != 0) SetUltimateLight(*Mesh, FVector::ZeroVector);
+        SetUltimateLight(*Mesh, FVector::ZeroVector);
+        Mesh->SetCustomPrimitiveDataVector4(ShadowEyeIndex, FVector4(0.,0.,0.,0.));
     }
+    if (ShadowView) ShadowView->DestroyComponent();
+    if (ShadowCaster) ShadowCaster->DestroyComponent();
     Combat.Reset();
     LightInstance = 0;
     if (FringeDepthMesh) FringeDepthMesh->DestroyComponent();
+    if (IrisDepthMesh) IrisDepthMesh->DestroyComponent();
+    if (FaceOccluder) FaceOccluder->DestroyComponent();
+    if (HairHETMesh) HairHETMesh->DestroyComponent();
     if (FaceReceiverMesh) FaceReceiverMesh->DestroyComponent();
     RenderMesh.Reset();
     Super::EndPlay(EndPlayReason);
@@ -261,6 +413,7 @@ void UNanamiFaceLightingComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 
 void UNanamiFaceLightingComponent::SetUltimateLight(USkeletalMeshComponent& Mesh, const FVector& Direction)
 {
+    CharacterKey = Direction;
     if (Direction.IsZero())
         Mesh.SetCustomPrimitiveDataVector4(AxeFringeIndex, FVector4(0., 0., 0., 0.));
     const float Key[] = {float(Direction.X), float(Direction.Y), float(Direction.Z), 0.f};
@@ -324,6 +477,9 @@ void UNanamiFaceLightingComponent::UpdateFaceAxes()
         // HEAO uses the animated head's forward and lateral axes. Keep
         // the projected fringe up vector and the regular combat pose intact.
         const bool bShot = UpdateUltimateLight(*Mesh, Head.GetLocation());
+        if (!bShot && bUseSceneKey)
+            SetUltimateLight(*Mesh, SceneKey());
+        UpdateShadowMap(*Mesh);
         const FVector Up = -Rotation.GetAxisX();
         const FVector FaceY = bShot ? Rotation.GetAxisY() : Up;
         const FVector FaceZ = bShot ? Rotation.GetAxisZ() : -Rotation.GetAxisZ();
@@ -335,9 +491,12 @@ void UNanamiFaceLightingComponent::UpdateFaceAxes()
         if (FaceReceiverMesh)
         {
             FaceReceiverMesh->SetCustomPrimitiveDataFloatArray(0, MakeArrayView(Axes));
-            const float UpData[] = {float(Up.X),float(Up.Y),float(Up.Z)};
-            FaceReceiverMesh->SetCustomPrimitiveDataFloatArray(8, MakeArrayView(UpData));
-            if (EyeReceiver && EyeThroughWeight > 0.f)
+            if (HairHETMesh)
+            {
+                const auto& Values = Mesh->GetCustomPrimitiveData().Data;
+                HairHETMesh->SetCustomPrimitiveDataFloatArray(0, MakeArrayView(Values.GetData(), FMath::Min(24,Values.Num())));
+            }
+            if (TransparentHair && EyeReceiver)
             {
                 float Closure = 0.f;
                 for (const FName Curve : EyeCloseCurves)
@@ -345,7 +504,9 @@ void UNanamiFaceLightingComponent::UpdateFaceAxes()
                     const float CurveValue = FMath::Max(Mesh->GetMorphTarget(Curve), Mesh->GetAnimInstance() ? Mesh->GetAnimInstance()->GetCurveValue(Curve) : 0.f);
                     Closure = FMath::Max(Closure, FMath::Abs(CurveValue));
                 }
-                EyeReceiver->SetScalarParameterValue(TEXT("IrisThrough"), EyeThroughWeight * (1.f - FMath::SmoothStep(.35f,.82f,Closure)));
+                const float Open = 1.f - FMath::SmoothStep(.35f,.82f,Closure);
+                EyeReceiver->SetScalarParameterValue(TEXT("IrisThrough"), Open);
+                TransparentHair->SetScalarParameterValue(TEXT("OpenEye"), Open);
             }
         }
     }
