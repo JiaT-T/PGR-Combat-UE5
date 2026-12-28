@@ -964,6 +964,28 @@ namespace NanamiCycle
             });
         }
 
+        void SwordRecovery()
+        {
+            // A single late press must restart immediately. Retrying until
+            // Attack01 plays could hide a wrong continuation on the first press.
+            const auto Restart = [this](FName ActionId, float End) {
+                AtCursor(ActionId, End, [this]() {
+                    const int64 Previous = Id();
+                    Check(Combat->CanRestartBasicAttack(), TEXT("Sword continuation expired"));
+                    const auto Result = Combat->SubmitInput(ECombatCommand::BasicAttack, ECombatInputPhase::Pressed);
+                    Check(Result == ECombatInputResult::Started && Id() != Previous && Action() == TEXT("Attack01"),
+                        TEXT("One recovery press restarts at Attack01"));
+                });
+            };
+            Tap(EKeys::J, TEXT("Attack01"));
+            Restart(TEXT("Attack01"), .60f);
+            Tap(EKeys::J, TEXT("Attack02"));
+            Restart(TEXT("Attack02"), .80f);
+            Tap(EKeys::J, TEXT("Attack02"));
+            Tap(EKeys::J, TEXT("Attack03"));
+            Restart(TEXT("Attack03"), 2.f);
+        }
+
         void AxeDodgeResume()
         {
             Do([this]() { Form->AddStarlight(100.f); });
@@ -1173,6 +1195,7 @@ NANAMI_CYCLE_CASE(GuardRetiresInput)
 NANAMI_CYCLE_CASE(BlueGather)
 NANAMI_CYCLE_CASE(SmashClock)
 NANAMI_CYCLE_CASE(ChainBoundaries)
+NANAMI_CYCLE_CASE(SwordRecovery)
 NANAMI_CYCLE_CASE(AxeDodgeResume)
 NANAMI_CYCLE_CASE(HeavyGate)
 NANAMI_CYCLE_CASE(OrbWindows)
