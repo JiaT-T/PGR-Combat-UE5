@@ -22,6 +22,10 @@
     ],
     "Plugins": [
         {
+            "Name": "NNEDenoiser",
+            "Enabled": false
+        },
+        {
             "Name": "ProceduralMeshComponent",
             "Enabled": true
         },

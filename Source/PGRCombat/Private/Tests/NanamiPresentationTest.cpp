@@ -1748,11 +1748,18 @@ namespace NanamiPresentation
             Pulse();
             Steps.Add([this]() { return Target()->GetWarningLeft() <= .105f; });
             Tap(EKeys::Two,TEXT("Attack21"));
-            Steps.Add([this]() { return Garden()->GetHeight()>25.f; });
-            Do([this]() { Check(Stock()->GetOrbState().Stars==1, TEXT("Guarded thrust then launched with blue")); });
+            // The thrust interrupts the blue opener before its mark. GardenAir covers an unguarded launch.
+            Steps.Add([this]() { return Garden()->GetContactCount()==2; });
+            Do([this]() {
+                Check(Action()==TEXT("Attack40") && Stock()->GetOrbState().Stars==1 &&
+                    Combat->GetCurrentLife()==Combat->GetMaxLife()-1500.f, TEXT("Guarded thrust replaces blue opener"));
+            });
             Idle();
             GardenReady();
-            Do([this]() { Check(Target()->GetHitCount()==2, TEXT("Blue hit and mark resolved")); });
+            Do([this]() {
+                Check(Target()->GetHitCount()==1 && !Target()->HasActiveMark() && !Combat->GetUltimateSP(),
+                    TEXT("Only the guard counter landed"));
+            });
             for (int32 I=1; I<=4; ++I)
             {
                 Tap(EKeys::J, FName(*FString::Printf(TEXT("Attack0%d"),I)));
@@ -1760,7 +1767,7 @@ namespace NanamiPresentation
             }
             Idle();
             Do([this]() {
-                Check(Target()->GetHitCount()==12 && Combat->GetUltimateSP()==4, TEXT("Full sword chain"));
+                Check(Target()->GetHitCount()==11 && Combat->GetUltimateSP()==4, TEXT("Counter then ten sword hits"));
                 Key(EKeys::Y,true); Key(EKeys::Y,false);
             });
             Wait(.45);
