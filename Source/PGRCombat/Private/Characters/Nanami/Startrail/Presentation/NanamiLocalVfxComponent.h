@@ -112,6 +112,7 @@ private:
         TSharedPtr<FNanamiWeaponThunder> Thunder;
         FTransform Origin = FTransform::Identity;
         double Age = 0;
+        float CancelBefore = 0.f;
         int32 LastFrame = INDEX_NONE;
         int32 MontageId = INDEX_NONE;
     };

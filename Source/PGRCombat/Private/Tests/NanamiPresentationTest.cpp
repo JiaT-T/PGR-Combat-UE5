@@ -721,10 +721,22 @@ namespace NanamiPresentation
                 // Interrupt inside the original colour/outline pass as well as
                 // exercising the long recovery after the camera returns to follow.
                 Frame(bAxe ? 3.65f : 5.5f, bAxe ? TEXT("axe-effect") : TEXT("sword-effect"));
-                if (bInterrupt) Do([this]() { Motion->StopAction(); });
+                if (bInterrupt) Do([this, bAxe]() {
+                    const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                    const TCHAR* Burst = bAxe ? TEXT("Attack52_Impact") : TEXT("Attack51_Burst");
+                    Check(!FApp::CanEverRender() || (Fx && Fx->IsPlayingFeedback(Burst)),
+                        TEXT("World burst active before interruption"));
+                    Motion->StopAction();
+                });
                 else Frame(8.5f, bAxe ? TEXT("axe-recovery") : TEXT("sword-recovery"));
                 Idle();
                 Wait(.4);
+                if (bInterrupt) Do([this]() {
+                    const auto* Fx = Pawn->FindComponentByClass<UNanamiLocalVfxComponent>();
+                    Check(!Form->IsInUltimateCloseUp() && (!Fx ||
+                        (!Fx->IsPlayingFeedback(TEXT("Attack51_Burst")) && !Fx->IsPlayingFeedback(TEXT("Attack52_Impact")))),
+                        TEXT("No cinematic burst after camera recovery"));
+                });
                 Shot(bAxe ? TEXT("axe-after") : TEXT("sword-after"));
             }
             Do([this]() { Check(!Axe() && Action().IsNone(), TEXT("Ultimates settled")); });

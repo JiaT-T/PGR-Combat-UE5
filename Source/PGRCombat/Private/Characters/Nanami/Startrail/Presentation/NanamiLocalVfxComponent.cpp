@@ -421,6 +421,18 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
         PrefetchClip(TEXT("Attack31"));
     }
     const bool bEnteringAxe = ActionId == TEXT("YellowSwordToAxe") || ActionId == TEXT("YellowHold");
+    // The next axe swing can emit on its very first frame. Only read one
+    // step ahead, and leave the actual trigger to the new montage instance.
+    FName NextSwing;
+    if (FApp::CanEverRender())
+    {
+        if (ActionId == TEXT("Attack61")) NextSwing = TEXT("Attack62");
+        else if (ActionId == TEXT("Attack62")) NextSwing = TEXT("Attack63");
+        else if (ActionId == TEXT("Attack63")) NextSwing = TEXT("Attack64");
+        else if (ActionId == TEXT("YellowSwordToAxe")) NextSwing = TEXT("Attack61");
+    }
+    const bool bHeavy = ActionId == TEXT("Attack42");
+    const bool bSecondOrb = ActionId == TEXT("Attack12") || ActionId == TEXT("Attack22");
     bool bFirstGroundSeen = false;
     for (int32 I = 0; I < Cues.Num(); ++I)
     {
@@ -453,6 +465,17 @@ void UNanamiLocalVfxComponent::OnMontageStarted(const FCombatMontagePlayback& Pl
             }
             Pending.Add(MoveTemp(Cue));
             if (bUltimate || (bSwitch && PrepareSwitchEffects())) PrefetchClip(Cues[I].Clip);
+            else if ((bHeavy || bSecondOrb) && FApp::CanEverRender() && Cues[I].Seconds > 0.f)
+            {
+                // At 1.30 s three heavy impact clips would otherwise decompress
+                // together on the game thread. Match StartCue's wheel alias.
+                const FString& Name = Cues[I].Clip;
+                PrefetchClip(bHeavy && Name == Axe42Fuzi ? FString(HeavyWheel) : Name);
+            }
+        }
+        else if (!NextSwing.IsNone() && Cues[I].Action == NextSwing)
+        {
+            PrefetchClip(Cues[I].Clip);
         }
         else if (bEnteringAxe && Cues[I].Action == TEXT("Attack52") && Cues[I].Clip != TEXT("Attack52_Impact"))
         {
@@ -822,6 +845,10 @@ void UNanamiLocalVfxComponent::StartCue(const FCue& Cue, int32 MontageId, double
     Effect.Clip = Clip;
     Effect.Age = Overshoot;
     Effect.MontageId = MontageId;
+    // A world-space burst follows its own clock. It can outlive recovery,
+    // but must not follow an interrupted close-up into the gameplay camera.
+    if (!Cue.bActionBound && MontageId != INDEX_NONE)
+        Effect.CancelBefore = UNanamiFormComponent::UltimateCloseUpEnd(Cue.Action);
     Effect.bWorldFeedback = WorldPose != nullptr;
     Effect.Origin = WorldPose ? *WorldPose : GetOrigin(Cue);
     Effect.Planted.Init(false, Clip->Layers.Num());
@@ -1415,6 +1442,17 @@ void UNanamiLocalVfxComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
     for (int32 I = Active.Num() - 1; I >= 0; --I)
     {
         FPlayback& Fx = Active[I];
+        if (Fx.CancelBefore > 0.f)
+        {
+            if (!bLive || Fx.MontageId != PlannedMontageId)
+            {
+                DestroyPlayback(Fx);
+                Active.RemoveAtSwap(I);
+                continue;
+            }
+            if (Current->GetPosition() - PlannedSectionStart >= Fx.CancelBefore)
+                Fx.CancelBefore = 0.f;
+        }
         const double PreviousAge = Fx.Age;
         if (Fx.FocusStart >= 0.)
         {
