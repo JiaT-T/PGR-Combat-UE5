@@ -2,12 +2,10 @@
 
 #include "Camera/TrainingCameraCurveProvider.h"
 #include "Components/ActorComponent.h"
-#include "Motion/CombatEffectNotifyOverride.h"
 #include "UObject/SoftObjectPath.h"
 #include "NanamiLocalVfxComponent.generated.h"
 
 class UAnimInstance;
-class UAnimSequenceBase;
 class UMaterialInterface;
 class UProceduralMeshComponent;
 class USkeletalMeshComponent;
@@ -18,7 +16,7 @@ struct FNanamiWeaponThunder;
 struct FStreamableHandle;
 
 UCLASS(Config = Game, ClassGroup = (Combat), meta = (BlueprintSpawnableComponent, DisplayName = "Nanami Startrail VFX"))
-class UNanamiLocalVfxComponent : public UActorComponent, public ICombatEffectNotifyOverride, public ITrainingCameraCurveProvider
+class UNanamiLocalVfxComponent : public UActorComponent, public ITrainingCameraCurveProvider
 {
     GENERATED_BODY()
 
@@ -36,8 +34,6 @@ public:
     bool IsPlayingFeedback(const TCHAR* Clip) const;
     FString GetTrainingCameraCurveFile(FName Action) const override;
     TOptional<FSphere> GetTrainingCameraEffectBounds() const override;
-    bool ReplacesEffectNotify(const USkeletalMeshComponent& Mesh, const UAnimSequenceBase& Animation,
-        const UAnimNotify& Notify) const override;
 
 protected:
     void InitializeComponent() override;
